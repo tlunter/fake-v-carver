@@ -16,3 +16,14 @@ body {
   display: flex;
   flex-direction: column;
 }
+
+/* Hide native number spinners for compact inline inputs */
+input.no-spin::-webkit-outer-spin-button,
+input.no-spin::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input.no-spin {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
