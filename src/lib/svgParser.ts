@@ -11,6 +11,10 @@
  * that SvgCanvas displays — so the canvas can always query by that attribute.
  */
 
+import { SHAPER_NS } from './shaperColors'
+import type { ImportedInfo } from './convertedFile'
+import { CONFIG_ELEMENT_ID, ORIGINAL_PAINT_ATTR, RINGS_GROUP_ID, parseConfig } from './convertedFile'
+
 
 /**
  * Shaper Origin cut types inferred from SVG element color.
@@ -44,7 +48,7 @@ export interface SvgPathInfo {
   isClosed: boolean
   /**
    * The path's `d` string normalized to path syntax.
-   * Only populated for closed paths.
+   * Populated for closed paths and for open `path` / `polyline` elements.
    */
   dString: string
   /** Shaper Origin cut type detected from element color */
@@ -59,7 +63,7 @@ const SHAPE_TAGS = new Set(['path', 'polygon', 'rect', 'circle', 'ellipse', 'pol
  *   - the updated SVG string (with stamped attributes baked in)
  *   - the array of SvgPathInfo descriptors
  */
-export function parseSvg(svgText: string): { stampedSvgText: string; paths: SvgPathInfo[] } {
+export function parseSvg(svgText: string): { stampedSvgText: string; paths: SvgPathInfo[]; imported: ImportedInfo | null } {
   // Use DOMParser so we get a real SVG document with proper element interfaces.
   const parser = new DOMParser()
   const doc = parser.parseFromString(svgText, 'image/svg+xml')
@@ -71,6 +75,10 @@ export function parseSvg(svgText: string): { stampedSvgText: string; paths: SvgP
   }
 
   const svgEl = doc.documentElement as unknown as SVGSVGElement
+
+  // A file this tool exported: pull out its embedded settings and strip the generated rings so they
+  // aren't mistaken for design paths
+  const importScan = scanConvertedFile(doc)
 
   const paths: SvgPathInfo[] = []
   let autoIdx = 0
@@ -85,8 +93,23 @@ export function parseSvg(svgText: string): { stampedSvgText: string; paths: SvgP
 
       const id = el.getAttribute('id') || `path-${vcarveIdx}`
       const isClosed = isClosedElement(el)
-      const dString = isClosed ? toDString(el) : ''
-      const cutType = detectCutType(el, isClosed)
+      const dString = isClosed ? toDString(el) : toOpenDString(el)
+
+      // Converted files: put a v-carved source's original paint back so its cut type reads correctly
+      const original = el.getAttribute(ORIGINAL_PAINT_ATTR)
+      let wasSource = false
+      if (original !== null) {
+        wasSource = true
+        restorePaint(el, original)
+      } else if (importScan.legacySafeIds.has(id.replace(/[^a-zA-Z0-9_-]/g, '_'))) {
+        // Older export: the original paint is gone (the source was recolored to guide blue)
+        wasSource = true
+      }
+      if (wasSource) importScan.sourceIds.push(id)
+      const depthAttr = el.getAttributeNS(SHAPER_NS, 'cutDepth') ?? el.getAttribute('shaper:cutDepth')
+      if (depthAttr) importScan.depthAttrs[id] = depthAttr
+
+      const cutType = original === null && wasSource ? 'unknown' : detectCutType(el, isClosed)
 
       paths.push({ id, vcarveIdx, tag, isClosed, dString, cutType })
     }
@@ -106,7 +129,68 @@ export function parseSvg(svgText: string): { stampedSvgText: string; paths: SvgP
   // Remove DOCTYPE if present
   stampedSvgText = stampedSvgText.replace(/<!DOCTYPE[^>]*>\s*/i, '')
 
-  return { stampedSvgText, paths }
+  const imported: ImportedInfo | null = importScan.isConverted
+    ? {
+        config: importScan.config,
+        sourceIds: importScan.sourceIds,
+        passes: importScan.passes,
+        depthAttrs: importScan.depthAttrs,
+        legacy: importScan.config === null,
+      }
+    : null
+
+  return { stampedSvgText, paths, imported }
+}
+
+/**
+ * Detect a converted file. Removes the generated ring group and the embedded config element from the
+ * document (they must not be parsed as design paths) and returns what they said.
+ */
+function scanConvertedFile(doc: Document) {
+  const ringsGroup = doc.getElementById(RINGS_GROUP_ID)
+  const metaEl = doc.getElementById(CONFIG_ELEMENT_ID)
+  const config = parseConfig(metaEl?.textContent)
+
+  // Older exports: source ids and pass count are recoverable from the ring group's own structure
+  const legacySafeIds = new Set<string>()
+  let passes: number | null = null
+  if (ringsGroup) {
+    for (const g of Array.from(ringsGroup.children)) {
+      const gid = g.getAttribute('id') ?? ''
+      if (gid.startsWith('vcarve-source-')) {
+        legacySafeIds.add(gid.slice('vcarve-source-'.length))
+        passes = Math.max(passes ?? 0, g.children.length)
+      }
+    }
+  }
+
+  ringsGroup?.remove()
+  metaEl?.remove()
+
+  const hasOriginalPaint = doc.querySelector(`[${ORIGINAL_PAINT_ATTR}]`) !== null
+  return {
+    isConverted: ringsGroup !== null || config !== null || hasOriginalPaint,
+    config,
+    // With an embedded config the original-paint attribute identifies sources precisely
+    legacySafeIds: config ? new Set<string>() : legacySafeIds,
+    passes,
+    sourceIds: [] as string[],
+    depthAttrs: {} as Record<string, string>,
+  }
+}
+
+/** Put back the fill/stroke/style a v-carved source had before it was recolored to guide blue. */
+function restorePaint(el: Element, json: string) {
+  try {
+    const orig = JSON.parse(json) as { fill: string | null; stroke: string | null; style: string | null }
+    for (const [name, value] of [['fill', orig.fill], ['stroke', orig.stroke], ['style', orig.style]] as const) {
+      if (value === null) el.removeAttribute(name)
+      else el.setAttribute(name, value)
+    }
+  } catch {
+    // Unreadable: leave the element as it is
+  }
+  el.removeAttribute(ORIGINAL_PAINT_ATTR)
 }
 
 // ---------------------------------------------------------------------------
@@ -234,6 +318,18 @@ function isClosedElement(el: Element): boolean {
   return false
 }
 
+/** `d` string for an open element (path or polyline); '' for anything else */
+function toOpenDString(el: Element): string {
+  if (el.localName === 'path') return el.getAttribute('d') ?? ''
+  if (el.localName === 'polyline') {
+    const nums = (el.getAttribute('points') ?? '').trim().split(/[\s,]+/).map(parseFloat)
+    const pairs: string[] = []
+    for (let i = 0; i + 1 < nums.length; i += 2) pairs.push(`${nums[i]},${nums[i + 1]}`)
+    return pairs.length >= 2 ? 'M' + pairs.join(' L') : ''
+  }
+  return ''
+}
+
 /** Convert any shape element to an SVG path `d` string */
 function toDString(el: Element): string {
   const tag = el.localName
@@ -327,6 +423,13 @@ function splitSubPaths(dString: string): string[] {
   return chunks.map(s => s.trim()).filter(s => s.length > 0)
 }
 
+/** Read the root `width` / `height` attributes as plain numbers (SVG px). */
+export function parseSvgDims(svgText: string): { w: number; h: number } {
+  const w = parseFloat(svgText.match(/\bwidth=["']([0-9.]+)(?:px)?["']/)?.[1] ?? '0')
+  const h = parseFloat(svgText.match(/\bheight=["']([0-9.]+)(?:px)?["']/)?.[1] ?? '0')
+  return { w, h }
+}
+
 /**
  * Flatten an SVG path d-string into one polyline per sub-path.
  * Applies `transform` to every point.
@@ -358,7 +461,7 @@ export function flattenPath(dString: string, transform: DOMMatrix): Point[][] {
       return { x: tp.x, y: tp.y }
     })
 
-    if (transformed.length >= 3) {
+    if (transformed.length >= 2) {
       result.push(transformed)
     }
   }
