@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import type { SvgPathInfo } from '../lib/svgParser'
-import { SELECTABLE_CUT_TYPES } from '../lib/svgParser'
+import { SELECTABLE_CUT_TYPES, parseSvgDims } from '../lib/svgParser'
 import type { GeneratedRing } from '../lib/svgExporter'
 import { passColor } from '../lib/passColor'
 import { SHAPER_GUIDE_FILL, SHAPER_ONLINE_STROKE } from '../lib/shaperColors'
@@ -12,7 +12,10 @@ interface SvgCanvasProps {
   rings: GeneratedRing[]
   isComputing: boolean
   previewMode: 'design' | 'shaper'
+  hoveredId: string | null
   onTogglePath: (id: string) => void
+  /** Minimum stock block in SVG px, outlined on the canvas */
+  block: { x: number; y: number; w: number; h: number } | null
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
@@ -28,12 +31,6 @@ interface ViewState {
   originY: number
 }
 
-function parseSvgDims(svgText: string): { w: number; h: number } {
-  const w = parseFloat(svgText.match(/\bwidth=["']([0-9.]+)(?:px)?["']/)?.[1] ?? '0')
-  const h = parseFloat(svgText.match(/\bheight=["']([0-9.]+)(?:px)?["']/)?.[1] ?? '0')
-  return { w, h }
-}
-
 export function SvgCanvas({
   svgText,
   paths,
@@ -41,18 +38,46 @@ export function SvgCanvas({
   rings,
   isComputing,
   previewMode,
+  hoveredId,
   onTogglePath,
+  block,
 }: SvgCanvasProps) {
   const outerRef = useRef<HTMLDivElement>(null)
   const svgWrapRef = useRef<HTMLDivElement>(null)
 
   const svgDims = parseSvgDims(svgText)
+  // Latest block for the long-lived pan/zoom handlers
+  const blockRef = useRef(block)
+  blockRef.current = block
 
-  const getFitScale = useCallback(() => {
-    const el = outerRef.current
-    if (!el || !svgDims.w || !svgDims.h) return 1
-    return Math.min(el.clientWidth / svgDims.w, el.clientHeight / svgDims.h)
+  /** The area worth showing: the SVG, widened to include the stock block when its border reaches past the edges. */
+  const getArea = useCallback(() => {
+    const b = blockRef.current
+    const left = Math.min(0, b ? b.x : 0)
+    const top = Math.min(0, b ? b.y : 0)
+    return {
+      left,
+      top,
+      w: Math.max(svgDims.w, b ? b.x + b.w : 0) - left,
+      h: Math.max(svgDims.h, b ? b.y + b.h : 0) - top,
+    }
   }, [svgDims.w, svgDims.h])
+
+  /** View that fits (and centres) the whole area in the viewport. */
+  const getFitView = useCallback((): ViewState => {
+    const el = outerRef.current
+    const a = getArea()
+    if (!el || !a.w || !a.h) return { scale: 1, originX: 0, originY: 0 }
+    const scale = Math.min(el.clientWidth / a.w, el.clientHeight / a.h)
+    return {
+      scale,
+      originX: a.left + (a.w - el.clientWidth / scale) / 2,
+      originY: a.top + (a.h - el.clientHeight / scale) / 2,
+    }
+  }, [getArea])
+
+  const userMovedRef = useRef(false)
+  const blockFittedRef = useRef(false)
 
   // scale: 0 is the sentinel meaning "not yet initialized — compute fit on first inject"
   const [view, setView] = useState<ViewState>({ scale: 0, originX: 0, originY: 0 })
@@ -100,7 +125,20 @@ export function SvgCanvas({
   // recomputes the fit scale for the new file.
   useEffect(() => {
     setView({ scale: 0, originX: 0, originY: 0 })
+    userMovedRef.current = false
+    blockFittedRef.current = false
   }, [svgText])
+
+  // The first time the block is known for a file, refit so the whole block is in view (unless the user
+  // has already panned or zoomed). Declared before the injection effect so it runs first in the same commit.
+  useEffect(() => {
+    if (!block || blockFittedRef.current) return
+    blockFittedRef.current = true
+    if (userMovedRef.current) return
+    const reset: ViewState = { scale: 0, originX: 0, originY: 0 }
+    viewRef.current = reset
+    setView(reset)
+  }, [block])
 
   // Apply viewBox on every view change (pan/zoom interactions)
   useEffect(() => {
@@ -146,11 +184,13 @@ export function SvgCanvas({
     // How many SVG units fit in the viewport at this scale
     const visW = vpW / scale
     const visH = vpH / scale
-    // If the viewport is wider than the SVG, center horizontally
-    const maxOriginX = svgDims.w > visW ? svgDims.w - visW : 0
-    const maxOriginY = svgDims.h > visH ? svgDims.h - visH : 0
-    const minOriginX = svgDims.w > visW ? 0 : (svgDims.w - visW) / 2
-    const minOriginY = svgDims.h > visH ? 0 : (svgDims.h - visH) / 2
+    // Pannable area: the SVG, widened to include the stock block
+    const { left, top, w: areaW, h: areaH } = getArea()
+    // If the viewport is wider than the area, center horizontally
+    const maxOriginX = areaW > visW ? left + areaW - visW : left
+    const maxOriginY = areaH > visH ? top + areaH - visH : top
+    const minOriginX = areaW > visW ? left : left + (areaW - visW) / 2
+    const minOriginY = areaH > visH ? top : top + (areaH - visH) / 2
     return {
       originX: Math.min(maxOriginX, Math.max(minOriginX, originX)),
       originY: Math.min(maxOriginY, Math.max(minOriginY, originY)),
@@ -168,7 +208,9 @@ export function SvgCanvas({
       const cy = e.clientY - rect.top
       setView(prev => {
         if (prev.scale === 0) return prev // not yet initialized
-        const minScale = Math.min(el.clientWidth / svgDims.w, el.clientHeight / svgDims.h)
+        const area = getArea()
+        const minScale = Math.min(el.clientWidth / area.w, el.clientHeight / area.h)
+        userMovedRef.current = true
         const delta = e.deltaY < 0 ? ZOOM_FACTOR : 1 / ZOOM_FACTOR
         const newScale = Math.min(MAX_SCALE, Math.max(minScale, prev.scale * delta))
         const svgX = prev.originX + cx / prev.scale
@@ -189,6 +231,7 @@ export function SvgCanvas({
     if (!el) return
     const onDown = (e: MouseEvent) => {
       if (e.metaKey || e.ctrlKey || e.button !== 0) return
+      userMovedRef.current = true
       panRef.current = { active: true, startX: e.clientX, startY: e.clientY, startOriginX: view.originX, startOriginY: view.originY }
       el.style.cursor = 'grabbing'
     }
@@ -212,8 +255,8 @@ export function SvgCanvas({
 
   const handleDoubleClick = useCallback((e: React.MouseEvent) => {
     if (e.metaKey || e.ctrlKey) return
-    setView({ scale: getFitScale(), originX: 0, originY: 0 })
-  }, [getFitScale])
+    setView(getFitView())
+  }, [getFitView])
 
   // -----------------------------------------------------------------------
   // SVG injection + path interaction + ring overlay + selection styling.
@@ -242,8 +285,7 @@ export function SvgCanvas({
     const vpH = outer.clientHeight
     let v = viewRef.current
     if (v.scale === 0) {
-      const fitScale = getFitScale()
-      v = { scale: fitScale, originX: 0, originY: 0 }
+      v = getFitView()
       // Update both the ref and state so zoom/pan effects see the right value.
       // setView schedules a re-render but viewRef is already correct for this paint.
       viewRef.current = v
@@ -338,7 +380,67 @@ export function SvgCanvas({
       }
       liveSvgEl.appendChild(g)
     }
-  }, [svgText, paths, selectedIds, rings, onTogglePath, previewMode, getFitScale])
+
+    // Minimum stock block outline (can extend past the SVG's own edges, so don't clip it)
+    liveSvgEl.querySelector('#stock-block')?.remove()
+    if (block) {
+      liveSvgEl.style.overflow = 'visible'
+      const rect = document.createElementNS(SVG_NS, 'rect')
+      rect.setAttribute('id', 'stock-block')
+      rect.setAttribute('x', String(block.x))
+      rect.setAttribute('y', String(block.y))
+      rect.setAttribute('width', String(block.w))
+      rect.setAttribute('height', String(block.h))
+      rect.setAttribute('fill', 'none')
+      rect.setAttribute('stroke', '#34d399')
+      rect.setAttribute('stroke-width', '1.5')
+      rect.setAttribute('stroke-dasharray', '8 5')
+      rect.setAttribute('vector-effect', 'non-scaling-stroke')
+      rect.setAttribute('pointer-events', 'none')
+      liveSvgEl.appendChild(rect)
+    }
+  }, [svgText, paths, selectedIds, rings, onTogglePath, previewMode, getFitView, block])
+
+  // Hover highlight: draw a styled copy of the hovered path on top of everything
+  // (including rings) so it is visible even when covered by other shapes. The
+  // copy is wrapped in clones of its ancestors' transforms to land in place.
+  // Declared after the injection effect so it re-applies after each re-inject.
+  useEffect(() => {
+    const liveSvgEl = svgWrapRef.current?.querySelector('svg')
+    if (!liveSvgEl) return
+    liveSvgEl.querySelector('#vcarve-hover')?.remove()
+    if (!hoveredId) return
+
+    const info = paths.find(p => p.id === hoveredId)
+    if (!info) return
+    const source = liveSvgEl.querySelector(`[data-vcarve-idx="${info.vcarveIdx}"]`)
+    if (!source) return
+
+    const clone = source.cloneNode(false) as SVGGraphicsElement
+    clone.removeAttribute('data-vcarve-idx')
+    clone.removeAttribute('data-vcarve-id')
+    clone.removeAttribute('id')
+    clone.setAttribute('pointer-events', 'none')
+    clone.style.opacity = '1'
+    clone.style.vectorEffect = 'non-scaling-stroke'
+    clone.style.fill = info.isClosed ? 'rgba(250,204,21,0.3)' : 'none'
+    clone.style.stroke = '#facc15'
+    clone.style.strokeWidth = '3px'
+
+    let node: Element = clone
+    for (let a: Element | null = source.parentElement; a && a !== liveSvgEl; a = a.parentElement) {
+      const g = document.createElementNS(SVG_NS, 'g')
+      const t = a.getAttribute('transform')
+      if (t) g.setAttribute('transform', t)
+      g.appendChild(node)
+      node = g
+    }
+    const overlay = document.createElementNS(SVG_NS, 'g')
+    overlay.setAttribute('id', 'vcarve-hover')
+    overlay.setAttribute('pointer-events', 'none')
+    overlay.appendChild(node)
+    liveSvgEl.appendChild(overlay)
+  }, [hoveredId, svgText, paths, selectedIds, rings, previewMode])
 
   return (
     <div

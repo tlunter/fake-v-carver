@@ -7,9 +7,12 @@
  * with newlines and indent-based nesting.
  */
 
+import { downloadBlob, baseName } from './download'
 import type { PassInfo } from './vcarve'
 import type { SvgPathInfo } from './svgParser'
 import { SHAPER_NS, SHAPER_NS_PREFIX, SHAPER_GUIDE_FILL, SHAPER_ONLINE_STROKE } from './shaperColors'
+import type { ExportConfig } from './convertedFile'
+import { CONFIG_ELEMENT_ID, ORIGINAL_PAINT_ATTR, RINGS_GROUP_ID } from './convertedFile'
 
 export interface GeneratedRing {
   /** SVG path `d` string */
@@ -141,16 +144,25 @@ function prettyPrint(doc: Document): string {
  * @param rings            Generated offset rings
  * @param selectedPaths    The source paths that were processed — their elements
  *                         in the DOM will be recolored to guide blue
+ * @param allPaths         All parsed paths (used to locate elements by id)
+ * @param manualDepths     Map of path id -> shaper:cutDepth value (e.g. "6mm")
+ *                         for non-v-carved paths; applied to the untouched elements
+ * @param config           Settings embedded in the file (as <metadata>) so it can be loaded back into the
+ *                         tool; v-carved sources also keep their original paint on a data attribute
  */
 export function buildOutputSvg(
   originalSvgText: string,
   rings: GeneratedRing[],
-  selectedPaths: SvgPathInfo[]
+  selectedPaths: SvgPathInfo[],
+  allPaths: SvgPathInfo[],
+  manualDepths: Map<string, string>,
+  config: ExportConfig
 ): string {
   const parser = new DOMParser()
   const doc = parser.parseFromString(originalSvgText, 'image/svg+xml')
 
   const svgEl = doc.documentElement as unknown as SVGSVGElement
+  const pathIdxById = new Map(allPaths.map(p => [p.id, p.vcarveIdx]))
 
   // Add Shaper namespace declaration if missing
   if (!svgEl.getAttribute(SHAPER_NS_PREFIX)) {
@@ -161,6 +173,16 @@ export function buildOutputSvg(
   for (const pathInfo of selectedPaths) {
     const el = svgEl.querySelector(`[data-vcarve-idx="${pathInfo.vcarveIdx}"]`) as Element | null
     if (!el) continue
+
+    // Keep the original paint so loading this file back restores the layer's cut type
+    el.setAttribute(
+      ORIGINAL_PAINT_ATTR,
+      JSON.stringify({
+        fill: el.getAttribute('fill'),
+        stroke: el.getAttribute('stroke'),
+        style: el.getAttribute('style'),
+      })
+    )
 
     // Remove any existing inline fill/stroke from style attribute
     const existingStyle = el.getAttribute('style') ?? ''
@@ -185,18 +207,27 @@ export function buildOutputSvg(
     el.removeAttribute('data-vcarve-idx')
   }
 
+  // Apply manually specified depths to non-v-carved source elements
+  for (const [id, depthAttr] of manualDepths) {
+    if (selectedPaths.some(p => p.id === id)) continue
+    const idx = pathIdxById.get(id)
+    if (idx === undefined) continue
+    const el = svgEl.querySelector(`[data-vcarve-idx="${idx}"]`)
+    el?.setAttributeNS(SHAPER_NS, 'shaper:cutDepth', depthAttr)
+  }
+
   // Also remove data-vcarve-idx from any other elements that weren't selected
   svgEl.querySelectorAll('[data-vcarve-idx]').forEach(el => {
     el.removeAttribute('data-vcarve-idx')
   })
 
   // --- Remove any previous vcarve group ---
-  const existing = doc.getElementById('shaper-vcarve-passes')
+  const existing = doc.getElementById(RINGS_GROUP_ID)
   if (existing) existing.remove()
 
   if (rings.length > 0) {
     const rootG = doc.createElementNS('http://www.w3.org/2000/svg', 'g')
-    rootG.setAttribute('id', 'shaper-vcarve-passes')
+    rootG.setAttribute('id', RINGS_GROUP_ID)
 
     // Group rings by source path, preserving processing order
     const sourceOrder: string[] = []
@@ -249,6 +280,13 @@ export function buildOutputSvg(
     svgEl.appendChild(rootG)
   }
 
+  // Embed settings for round-tripping (replacing any from a previous export)
+  doc.getElementById(CONFIG_ELEMENT_ID)?.remove()
+  const meta = doc.createElementNS('http://www.w3.org/2000/svg', 'metadata')
+  meta.setAttribute('id', CONFIG_ELEMENT_ID)
+  meta.appendChild(doc.createTextNode(JSON.stringify(config)))
+  svgEl.appendChild(meta)
+
   return prettyPrint(doc)
 }
 
@@ -256,16 +294,6 @@ export function buildOutputSvg(
  * Trigger a browser download of the given text content.
  */
 export function downloadSvg(content: string, originalFileName: string): void {
-  const base = originalFileName.replace(/\.svg$/i, '')
-  const fileName = `${base}-vcarve.svg`
-
   const blob = new Blob([content], { type: 'image/svg+xml;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-
-  const a = document.createElement('a')
-  a.href = url
-  a.download = fileName
-  a.click()
-
-  setTimeout(() => URL.revokeObjectURL(url), 10000)
+  downloadBlob(blob, `${baseName(originalFileName)}-vcarve.svg`)
 }
