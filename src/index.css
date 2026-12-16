@@ -27,3 +27,12 @@ input.no-spin {
   -moz-appearance: textfield;
   appearance: textfield;
 }
+
+/* Tooltip that fades in after a short delay so it never flashes while the pointer is moving */
+@keyframes tip-in {
+  to { opacity: 1; }
+}
+.tip-in {
+  opacity: 0;
+  animation: tip-in 0.12s ease 0.1s forwards;
+}
