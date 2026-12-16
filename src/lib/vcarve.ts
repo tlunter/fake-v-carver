@@ -34,6 +34,9 @@ export interface PassInfo {
  * This means each pass steps inward by at most one bit-radius worth of
  * material, so the bit never tries to remove more than its own width in
  * a single pass.
+ *
+ * depthOffset (in real-world units) is added to every pass's depth; the
+ * lateral insets are unaffected.
  */
 export function computePassTable(
   R: number,
@@ -41,21 +44,22 @@ export function computePassTable(
   halfAngleRad: number,
   pxPerUnit: number,
   unit: Unit,
-  bitRadiusPx?: number
+  bitRadiusPx?: number,
+  depthOffset: number = 0
 ): PassInfo[] {
   // The lateral offset per pass: normally R/N, but capped at bitRadiusPx if provided
   const offsetStep = bitRadiusPx !== undefined
     ? Math.min(R / N, bitRadiusPx)
     : R / N
 
-  // Depth per pass follows the V-bit geometry: depth = offset / tan(halfAngle)
+  // Depth follows the V-bit geometry: depth = inset / tan(halfAngle)
   const depthStepPx = offsetStep / Math.tan(halfAngleRad)
 
   const passes: PassInfo[] = []
   for (let i = 1; i <= N; i++) {
     const insetPx = offsetStep * i
     const depthPx = depthStepPx * i
-    const depthRealWorld = depthPx / pxPerUnit
+    const depthRealWorld = depthPx / pxPerUnit + depthOffset
     passes.push({
       passNumber: i,
       insetPx,
