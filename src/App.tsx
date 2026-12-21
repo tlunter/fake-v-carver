@@ -12,7 +12,7 @@ import type { RingPathInput } from './lib/rings'
 import type { Unit, PassInfo } from './lib/vcarve'
 import { buildOutputSvg, downloadSvg } from './lib/svgExporter'
 import type { GeneratedRing } from './lib/svgExporter'
-import { loadTooling, saveTooling, resolveDefaultVBit, resolveLayerVBit, getVBits, getCutStatus, largestFlatDiameter, FALLBACK_SIDE_GAP_IN } from './lib/bits'
+import { loadTooling, saveTooling, resolveDefaultVBit, resolveLayerVBit, getVBits, getCutStatus, largestFlatDiameter, smallestFlatDiameter, getCoreBoxBits, coreBoxRun, FALLBACK_SIDE_GAP_IN } from './lib/bits'
 import type { Tooling, FlatBit, DepthRange } from './lib/bits'
 import { fmtBit, fmtDepthNumber } from './lib/bits'
 import { loadDepths, saveDepths, pickKnown } from './lib/depthStorage'
@@ -22,10 +22,14 @@ import type { StockBlock, BlockBasis } from './lib/stockBlock'
 import { computeStockAsync, remeshAsync } from './lib/heightfieldClient'
 import type { Viewer3DData, Viewer3DHighlight, ProbeResult } from './components/Viewer3D'
 import { Opaque } from './lib/opaque'
+import { offsetContoursToCurves } from './lib/offsetEngine'
+import { limitRings } from './lib/limitRings'
+import { usePanels } from './lib/usePanels'
+import type { ArtworkBounds } from './components/CanvasRuler'
 import { createBackup, parseBackup, applyBackup } from './lib/backup'
 import { bitSpec, parseDepthAttr, resolveImportedBits } from './lib/convertedFile'
 import type { ExportConfig, ExportLayerConfig } from './lib/convertedFile'
-import { downloadBlob, baseName } from './lib/download'
+import { saveBlob, chooseSaveTarget, baseName } from './lib/download'
 import { meshToBinaryStl } from './lib/stl'
 
 // three.js is large; load it only when the 3D view is first opened
@@ -56,7 +60,33 @@ function blockRectPx(block: StockBlock, pxPerInch: number) {
   return { x: block.x * pxPerInch, y: block.y * pxPerInch, w: block.width * pxPerInch, h: block.height * pxPerInch }
 }
 
+/** Header button that shows or hides a side panel. */
+function PanelToggle({ side, open, onClick }: { side: 'left' | 'right'; open: boolean; onClick: () => void }) {
+  const label = side === 'left' ? 'layers' : 'settings'
+  return (
+    <button
+      onClick={onClick}
+      aria-pressed={open}
+      aria-label={`${open ? 'Hide' : 'Show'} ${label} panel`}
+      title={`${open ? 'Hide' : 'Show'} the ${label} panel`}
+      className={[
+        'flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg border transition-colors',
+        open
+          ? 'border-neutral-500 bg-neutral-700 text-neutral-100'
+          : 'border-neutral-700 bg-neutral-900 text-neutral-400 hover:text-neutral-200',
+      ].join(' ')}
+    >
+      <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
+        <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" />
+        {side === 'left' ? <path d="M6 2.75v10.5" /> : <path d="M10 2.75v10.5" />}
+        {open && (side === 'left' ? <rect x="1.75" y="2.75" width="4.25" height="10.5" rx="1.5" fill="currentColor" stroke="none" opacity="0.55" /> : <rect x="10" y="2.75" width="4.25" height="10.5" rx="1.5" fill="currentColor" stroke="none" opacity="0.55" />)}
+      </svg>
+    </button>
+  )
+}
+
 export default function App() {
+  const panels = usePanels()
   // --- File state ---
   const [svgText, setSvgText] = useState<string | null>(null)
   const [fileName, setFileName] = useState<string>('design.svg')
@@ -87,7 +117,7 @@ export default function App() {
   const [dpi, setDpi] = useState(DEFAULT_DPI)
 
   // --- Computed results ---
-  const [rings, setRings] = useState<GeneratedRing[]>([])
+  const [rawRings, setRings] = useState<GeneratedRing[]>([])
   const [passTable, setPassTable] = useState<PassInfo[]>([])
   const [maxR, setMaxR] = useState<number | null>(null)
   const [pxPerUnit, setPxPerUnit] = useState(DEFAULT_DPI / 25.4)
@@ -112,6 +142,9 @@ export default function App() {
   const [stockMode, setStockMode] = useState<'block' | 'full'>('block')
   const [blockInfo, setBlockInfo] = useState<StockBlock | null>(null)
   const [showBlock, setShowBlock] = useState(true)
+  // Rulers on the 2D canvas (remembered per file) and the design's extent they measure
+  const [showRuler, setShowRuler] = useState(false)
+  const [artwork, setArtwork] = useState<ArtworkBounds | null>(null)
   // Size the block for the Shaper workstation (default) or from every cut
   const [blockBasis, setBlockBasis] = useState<BlockBasis>('workstation')
   const [highlight3d, setHighlight3d] = useState<Opaque<Viewer3DHighlight> | null>(null)
@@ -226,7 +259,7 @@ export default function App() {
         vOverrides = pickKnown(resolved.vbitOverrides, knownIds)
         fOverrides = pickKnown(resolved.flatOverrides, knownIds)
       }
-      selection = new Set(imported.sourceIds.filter(id => closedIds.has(id)))
+      selection = new Set(imported.sourceIds.filter(id => closedIds.has(id) && !cfg?.layers[id]?.coreBox))
 
       // Make the restored values stick for next time
       saveDepths(name, {
@@ -256,6 +289,8 @@ export default function App() {
     setStockMode(stored.stockMode ?? 'block')
     setBlockBasis(stored.blockBasis ?? 'workstation')
     setBlockInfo(null)
+    setShowRuler(stored.ruler ?? false)
+    setArtwork(null)
     setSelectedIds(selection)
     stampedSvgTextRef.current = stampedSvgText
 
@@ -314,6 +349,13 @@ export default function App() {
     saveDepths(fileName, { stockMode: m })
   }, [fileName])
 
+  const handleToggleRuler = useCallback(() => {
+    setShowRuler(prev => {
+      saveDepths(fileName, { ruler: !prev })
+      return !prev
+    })
+  }, [fileName])
+
   const handleBlockBasis = useCallback((b: BlockBasis) => {
     setBlockBasis(b)
     saveDepths(fileName, { blockBasis: b })
@@ -334,10 +376,21 @@ export default function App() {
     saveDepths(fileName, { vbitOverrides: { [id]: bitId } })
   }, [fileName])
 
+  // Rings stop at the stock thickness and the bit's max depth; what remains in the middle becomes a pocket
+  const vcarveRings = useMemo(
+    () =>
+      limitRings(
+        rawRings,
+        id => Math.min(tooling.thickness, resolveLayerVBit(tooling.bits, defaultVBitId, vbitOverrides[id]).maxDepth),
+        unit
+      ),
+    [rawRings, tooling.thickness, tooling.bits, defaultVBitId, vbitOverrides, unit]
+  )
+
   // Depth range of each v-carved layer's generated rings, in inches
   const ringDepthRanges = useMemo(() => {
     const m = new Map<string, DepthRange>()
-    for (const ring of rings) {
+    for (const ring of vcarveRings) {
       const inches = unit === 'mm' ? ring.passInfo.depth / 25.4 : ring.passInfo.depth
       const cur = m.get(ring.sourceId)
       if (!cur) m.set(ring.sourceId, { min: inches, max: inches })
@@ -347,7 +400,7 @@ export default function App() {
       }
     }
     return m
-  }, [rings, unit])
+  }, [vcarveRings, unit])
 
   // What will happen to each layer: v-carved, skipped (needs depth / no bit), or cut with a resolved bit
   const cutStatuses = useMemo(() => {
@@ -356,9 +409,11 @@ export default function App() {
       const depth = manualDepths[p.id]
       const vbit = resolveLayerVBit(tooling.bits, defaultVBitId, vbitOverrides[p.id])
       const overrideBit = tooling.bits.find((b): b is FlatBit => b.kind === 'flat' && b.id === flatBitOverrides[p.id]) ?? null
+      const coreBit = getCoreBoxBits(tooling.bits).find(b => b.id === flatBitOverrides[p.id]) ?? null
       m.set(p.id, getCutStatus(p, selectedIds.has(p.id), depth, unit, tooling, vbit, {
         ringDepths: ringDepthRanges.get(p.id) ?? null,
         flatOverride: overrideBit,
+        coreBox: coreBit,
       }))
     }
     return m
@@ -437,7 +492,7 @@ export default function App() {
           contours: entry.contours,
           inscribedRadius: entry.inscribedRadius >= 0 ? entry.inscribedRadius : null,
           halfAngleRad: degToRad(vbit.angle),
-          bitRadiusPx: (vbit.diameter / 2) * dpi,
+          bitRadiusPx: (vbit.diameter / 2) * (unit === 'in' ? pxPerUnit : pxPerUnit * 25.4),
           depthOffset: Number.isFinite(offsetVal) && offsetVal > 0 ? offsetVal : 0,
         })
       }
@@ -475,7 +530,7 @@ export default function App() {
     return () => {
       cancelJob?.()
     }
-  }, [svgText, paths, selectedIds, passes, unit, pxPerUnit, tooling.bits, defaultVBitId, vbitOverrides, dpi, initialOffsets])
+  }, [svgText, paths, selectedIds, passes, unit, pxPerUnit, tooling.bits, defaultVBitId, vbitOverrides, initialOffsets])
 
   /** Flattened geometry for any path (cached alongside the v-carve geometry). */
   const getPathContours = useCallback(async (p: SvgPathInfo): Promise<Point[][] | null> => {
@@ -492,6 +547,71 @@ export default function App() {
     await yieldFrame()
     return contours
   }, [])
+
+  // --- Rounded edges: a core box pass along each pocket's inset outline, plus a flat pocket inside it ---
+  const [coreRings, setCoreRings] = useState<GeneratedRing[]>([])
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const out: GeneratedRing[] = []
+      const pxPerInch = unit === 'in' ? pxPerUnit : pxPerUnit * 25.4
+      for (const p of paths) {
+        const status = cutStatuses.get(p.id)
+        if (status?.state !== 'corebox') continue
+        const contours = await getPathContours(p)
+        if (cancelled) return
+        if (!contours || contours.length === 0) continue
+        const insetPx = coreBoxRun(status.bit.diameter / 2, status.depth) * pxPerInch
+        const depth = unit === 'mm' ? status.depth * 25.4 : status.depth
+        const make = (passNumber: number, d: string): GeneratedRing => ({
+          d,
+          sourceId: p.id,
+          passInfo: {
+            passNumber,
+            insetPx,
+            depth,
+            depthLabel: `${depth.toPrecision(4)} ${unit}`,
+            cutDepthAttr: `${depth.toPrecision(4)}${unit}`,
+          },
+        })
+        for (const d of offsetContoursToCurves(contours, insetPx)) {
+          out.push({ ...make(1, d), coreBox: true })
+          out.push({ ...make(2, d), pocket: true })
+        }
+      }
+      if (!cancelled) setCoreRings(out)
+    })()
+    return () => { cancelled = true }
+  }, [paths, cutStatuses, unit, pxPerUnit, getPathContours])
+
+  const rings = useMemo(() => (coreRings.length > 0 ? [...vcarveRings, ...coreRings] : vcarveRings), [vcarveRings, coreRings])
+
+  // --- Design extent for the rulers: the bounding box of every cuttable layer's path ---
+  useEffect(() => {
+    if (!showRuler || !svgText) return
+    let cancelled = false
+    ;(async () => {
+      let box: ArtworkBounds | null = null
+      for (const p of paths) {
+        if (!SELECTABLE_CUT_TYPES.has(p.cutType)) continue
+        const contours = await getPathContours(p)
+        if (cancelled) return
+        for (const contour of contours ?? []) {
+          for (const pt of contour) {
+            if (!box) box = { x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y }
+            else {
+              if (pt.x < box.x0) box.x0 = pt.x
+              if (pt.y < box.y0) box.y0 = pt.y
+              if (pt.x > box.x1) box.x1 = pt.x
+              if (pt.y > box.y1) box.y1 = pt.y
+            }
+          }
+        }
+      }
+      if (!cancelled) setArtwork(box)
+    })()
+    return () => { cancelled = true }
+  }, [showRuler, svgText, paths, getPathContours])
 
   // --- 3D hover probe: what is under the pointer? ---
   // Layer outlines in board inches, built when the 3D view is open. Hit-testing against them is cheap
@@ -545,7 +665,7 @@ export default function App() {
     for (const layer of probeLayersRef.current) {
       const info = paths.find(p => p.id === layer.id)
       const status = cutStatusesRef.current.get(layer.id)
-      if (!info || !status || (status.state !== 'ok' && status.state !== 'vcarved')) continue
+      if (!info || !status || (status.state !== 'ok' && status.state !== 'vcarved' && status.state !== 'corebox')) continue
       const [bx0, by0, bx1, by1] = layer.bbox
       const area = (bx1 - bx0) * (by1 - by0)
 
@@ -591,6 +711,8 @@ export default function App() {
     const lines: string[] = []
     if (status.state === 'vcarved') {
       lines.push(`V-carved · ${fmtBit(status.bit, unit)}`)
+    } else if (status.state === 'corebox') {
+      lines.push(`pocket, rounded edge · ${fmtBit(status.bit, unit)}`)
     } else if (status.state === 'ok') {
       lines.push(`${info.cutType}${info.isClosed ? '' : ' (open)'} · ${fmtBit(status.bit, unit)}`)
     }
@@ -645,6 +767,7 @@ export default function App() {
           widthPx: w,
           heightPx: h,
           vbitFor: id => resolveLayerVBit(tooling.bits, defaultVBitId, vbitOverrides[id]),
+          pocketRadius: (smallestFlatDiameter(tooling.bits) ?? FALLBACK_SIDE_GAP_IN) / 2,
           getContours: getPathContours,
         })
         if (cancelled) return
@@ -722,6 +845,7 @@ export default function App() {
           widthPx: w,
           heightPx: h,
           vbitFor: id => resolveLayerVBit(tooling.bits, defaultVBitId, vbitOverrides[id]),
+          pocketRadius: (smallestFlatDiameter(tooling.bits) ?? FALLBACK_SIDE_GAP_IN) / 2,
           getContours: getPathContours,
         })
         if (cancelled) return
@@ -789,9 +913,10 @@ export default function App() {
   // --- Settings backup ---
   const handleExportBackup = () => {
     const stamp = new Date().toISOString().slice(0, 10)
-    downloadBlob(
+    void saveBlob(
       new Blob([JSON.stringify(createBackup(), null, 2)], { type: 'application/json' }),
-      `fake-v-carver-settings-${stamp}.json`
+      `fake-v-carver-settings-${stamp}.json`,
+      'json'
     )
   }
 
@@ -813,10 +938,14 @@ export default function App() {
   const handleExportStl = async () => {
     const current = view3dRef.current?.value
     if (!current) return
+    // Ask where to save first: building the mesh takes long enough that the browser would no longer
+    // allow a Save dialog afterwards
+    const target = await chooseSaveTarget(`${baseName(fileName)}-3d.stl`, 'stl')
+    if (!target) return
     setExportingStl(true)
     try {
       const mesh = await remeshAsync(current.result, current.width, current.height, current.thickness, hideWaste, 400_000).promise
-      downloadBlob(new Blob([meshToBinaryStl(mesh)], { type: 'model/stl' }), `${baseName(fileName)}-3d.stl`)
+      await target.write(new Blob([meshToBinaryStl(mesh)], { type: 'model/stl' }))
     } catch (err) {
       console.error('STL export failed', err)
     } finally {
@@ -824,14 +953,22 @@ export default function App() {
     }
   }
 
+  // Encoded cut depths (shaper:cutDepth) for layers that are not v-carved, e.g. "0.25in"
+  const depthAttrs = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const p of paths) {
+      if (p.isClosed && selectedIds.has(p.id)) continue
+      if (cutStatuses.get(p.id)?.state === 'corebox') continue
+      const n = parseFloat(manualDepths[p.id] ?? '')
+      if (Number.isFinite(n) && n > 0) m.set(p.id, `${n}${unit}`)
+    }
+    return m
+  }, [paths, selectedIds, manualDepths, unit, cutStatuses])
+
   const handleDownload = () => {
     if (!svgText) return
-    const selectedPathInfos = paths.filter(p => selectedIds.has(p.id))
-    const depthAttrs = new Map<string, string>()
-    for (const [id, v] of Object.entries(manualDepths)) {
-      const n = parseFloat(v)
-      if (Number.isFinite(n) && n > 0) depthAttrs.set(id, `${n}${unit}`)
-    }
+    // Rounded-edge pockets are guides too: their cuts come from the generated passes
+    const selectedPathInfos = paths.filter(p => selectedIds.has(p.id) || cutStatuses.get(p.id)?.state === 'corebox')
     const layers: Record<string, ExportLayerConfig> = {}
     for (const p of paths) {
       const layer: ExportLayerConfig = {}
@@ -843,8 +980,9 @@ export default function App() {
       }
       const vOverride = tooling.bits.find(b => b.kind === 'v' && b.id === vbitOverrides[p.id])
       if (vOverride) layer.vbit = bitSpec(vOverride)
-      const fOverride = tooling.bits.find(b => b.kind === 'flat' && b.id === flatBitOverrides[p.id])
+      const fOverride = tooling.bits.find(b => (b.kind === 'flat' || b.kind === 'corebox') && b.id === flatBitOverrides[p.id])
       if (fOverride) layer.flat = bitSpec(fOverride)
+      if (fOverride?.kind === 'corebox' && cutStatuses.get(p.id)?.state === 'corebox') layer.coreBox = true
       if (Object.keys(layer).length > 0) layers[p.id] = layer
     }
     const config: ExportConfig = {
@@ -857,10 +995,11 @@ export default function App() {
       layers,
     }
     const outputSvg = buildOutputSvg(svgText, rings, selectedPathInfos, paths, depthAttrs, config)
-    downloadSvg(outputSvg, fileName)
+    void downloadSvg(outputSvg, fileName)
   }
 
-  const canDownload = rings.length > 0
+  // There is something to export if any layer is v-carved or has a depth encoded. Wait for fresh rings first.
+  const canDownload = (rings.length > 0 || depthAttrs.size > 0) && !isComputing
 
   // ---- Render ----
   if (!svgText) {
@@ -876,14 +1015,19 @@ export default function App() {
   }
 
   return (
-    <div className="flex flex-col h-screen overflow-hidden">
-      <header className="flex-shrink-0 px-6 py-3 border-b border-neutral-800 flex items-center justify-between">
-        <div className="flex items-center gap-3">
+    <div className="flex flex-col h-dvh overflow-hidden">
+      <header className="flex-shrink-0 px-3 sm:px-6 py-2 sm:py-3 border-b border-neutral-800 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:gap-3">
+          <PanelToggle side="left" open={panels.leftOpen} onClick={() => panels.toggle('left')} />
           <span className="text-base font-semibold text-neutral-100">Fake V-Carver</span>
-          <span className="text-xs text-neutral-500">{fileName}</span>
-          {note && <span className="text-xs text-emerald-400">{note}</span>}
+          <span className="hidden sm:inline truncate text-xs text-neutral-500">{fileName}</span>
+          {note && <span className="hidden lg:inline text-xs text-emerald-400">{note}</span>}
+          {/* On small screens the settings button sits on the first row, opposite the layers button */}
+          <span className="ml-auto sm:hidden">
+            <PanelToggle side="right" open={panels.rightOpen} onClick={() => panels.toggle('right')} />
+          </span>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <div
             className="flex rounded-lg overflow-hidden border border-neutral-600 text-xs font-medium"
             role="tablist"
@@ -928,25 +1072,48 @@ export default function App() {
             }}
             className="text-xs text-neutral-400 hover:text-neutral-200 transition-colors"
           >
-            Load new file
+            <span className="sm:hidden">New file</span>
+            <span className="hidden sm:inline">Load new file</span>
           </button>
           <button
             onClick={handleDownload}
             disabled={!canDownload}
+            title={canDownload ? undefined : 'Nothing to export yet: enter a cut depth or v-carve a layer'}
             className={[
-              'px-4 py-2 rounded-lg text-sm font-medium transition-colors',
+              'px-3 sm:px-4 py-1.5 sm:py-2 rounded-lg text-sm font-medium transition-colors',
               canDownload
                 ? 'bg-blue-600 hover:bg-blue-500 text-white'
                 : 'bg-neutral-700 text-neutral-500 cursor-not-allowed',
             ].join(' ')}
           >
-            Download SVG
+            Download<span className="hidden sm:inline"> SVG</span>
           </button>
+          <span className="hidden sm:inline-flex">
+            <PanelToggle side="right" open={panels.rightOpen} onClick={() => panels.toggle('right')} />
+          </span>
         </div>
       </header>
 
-      <div className="flex flex-1 overflow-hidden">
-        <div className="flex-shrink-0 w-72 border-r border-neutral-800 overflow-y-auto p-5">
+      {/* On small screens the header note has no room, so it gets its own line */}
+      {note && <p className="lg:hidden flex-shrink-0 px-3 sm:px-6 py-1 text-xs text-emerald-400 border-b border-neutral-800">{note}</p>}
+
+      {/* Panels sit beside the canvas on wide screens and float over it on narrow ones */}
+      <div className="relative flex flex-1 overflow-hidden">
+        {!panels.isWide && (panels.leftOpen || panels.rightOpen) && (
+          <div
+            className="absolute inset-0 z-20 bg-black/50"
+            onClick={() => { panels.setOpen('left', false); panels.setOpen('right', false) }}
+            aria-hidden="true"
+          />
+        )}
+        <div
+          className={[
+            panels.leftOpen ? 'block' : 'hidden',
+            'absolute inset-y-0 left-0 z-30 w-72 max-w-[85vw] bg-[#0f0f0f] shadow-2xl',
+            'lg:static lg:z-auto lg:max-w-none lg:shadow-none lg:flex-shrink-0',
+            'border-r border-neutral-800 overflow-y-auto p-5',
+          ].join(' ')}
+        >
           <LayersPanel
             paths={paths}
             selectedIds={selectedIds}
@@ -963,6 +1130,7 @@ export default function App() {
             flatBits={tooling.bits.filter((b): b is FlatBit => b.kind === 'flat')}
             flatBitOverrides={flatBitOverrides}
             onFlatBitOverride={handleFlatBitOverride}
+            coreBoxBits={getCoreBoxBits(tooling.bits)}
             manualDepths={manualDepths}
             initialOffsets={initialOffsets}
             onInitialOffset={(id, value) => {
@@ -976,7 +1144,7 @@ export default function App() {
           />
         </div>
 
-        <div className="flex-1 p-4 overflow-auto">
+        <div className="flex-1 min-w-0 p-2 sm:p-4 overflow-auto">
           {previewMode === '3d' ? (
             <Suspense fallback={<p className="p-4 text-sm text-neutral-500">Loading 3D view…</p>}>
               <Viewer3D
@@ -1014,11 +1182,23 @@ export default function App() {
               hoveredId={focusedId ?? hoveredId}
               onTogglePath={handleTogglePath}
               block={blockRect}
+              showRuler={showRuler}
+              onToggleRuler={handleToggleRuler}
+              artwork={artwork}
+              pxPerUnit={pxPerUnit}
+              unit={unit}
             />
           )}
         </div>
 
-        <div className="flex-shrink-0 w-72 border-l border-neutral-800 overflow-y-auto p-5 flex flex-col gap-8">
+        <div
+          className={[
+            panels.rightOpen ? 'flex' : 'hidden',
+            'absolute inset-y-0 right-0 z-30 w-72 max-w-[85vw] bg-[#0f0f0f] shadow-2xl flex-col gap-8',
+            'lg:static lg:z-auto lg:max-w-none lg:shadow-none lg:flex-shrink-0',
+            'border-l border-neutral-800 overflow-y-auto p-5',
+          ].join(' ')}
+        >
           <SettingsPanel
             tooling={tooling}
             onTooling={handleTooling}
