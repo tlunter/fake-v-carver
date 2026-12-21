@@ -29,6 +29,8 @@ export interface StoredDepths {
   stockMode: 'block' | 'full' | null
   /** What the minimum block is sized from */
   blockBasis: 'all' | 'workstation' | null
+  /** Rulers shown on the 2D canvas */
+  ruler: boolean | null
 }
 
 export const EMPTY_STORED: StoredDepths = {
@@ -45,6 +47,7 @@ export const EMPTY_STORED: StoredDepths = {
   liveUpdate: null,
   stockMode: null,
   blockBasis: null,
+  ruler: null,
 }
 
 export const DEPTHS_KEY_PREFIX = 'fake-v-carver:depths:'
@@ -67,6 +70,7 @@ export function normalizeStored(parsed: Record<string, unknown>): StoredDepths {
     liveUpdate: typeof parsed.liveUpdate === 'boolean' ? parsed.liveUpdate : null,
     stockMode: parsed.stockMode === 'block' || parsed.stockMode === 'full' ? parsed.stockMode : null,
     // 'outline' was an earlier name for what is now the workstation sizing
+    ruler: typeof parsed.ruler === 'boolean' ? parsed.ruler : null,
     blockBasis: parsed.blockBasis === 'all' ? 'all' : parsed.blockBasis === 'workstation' || parsed.blockBasis === 'outline' ? 'workstation' : null,
   }
 }
@@ -99,6 +103,7 @@ export function saveDepths(fileName: string, update: Partial<StoredDepths>): voi
     liveUpdate: update.liveUpdate !== undefined ? update.liveUpdate : stored.liveUpdate,
     stockMode: update.stockMode !== undefined ? update.stockMode : stored.stockMode,
     blockBasis: update.blockBasis !== undefined ? update.blockBasis : stored.blockBasis,
+    ruler: update.ruler !== undefined ? update.ruler : stored.ruler,
   }
   try {
     localStorage.setItem(DEPTHS_KEY_PREFIX + fileName, JSON.stringify(next))

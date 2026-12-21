@@ -4,6 +4,9 @@ import { SELECTABLE_CUT_TYPES, parseSvgDims } from '../lib/svgParser'
 import type { GeneratedRing } from '../lib/svgExporter'
 import { passColor } from '../lib/passColor'
 import { SHAPER_GUIDE_FILL, SHAPER_ONLINE_STROKE } from '../lib/shaperColors'
+import type { Unit } from '../lib/vcarve'
+import { CanvasRuler } from './CanvasRuler'
+import type { ArtworkBounds } from './CanvasRuler'
 
 interface SvgCanvasProps {
   svgText: string
@@ -16,6 +19,14 @@ interface SvgCanvasProps {
   onTogglePath: (id: string) => void
   /** Minimum stock block in SVG px, outlined on the canvas */
   block: { x: number; y: number; w: number; h: number } | null
+  /** Rulers along the top and left edges, with the design's size */
+  showRuler: boolean
+  onToggleRuler: () => void
+  /** The design's extent in SVG px, measured from its paths */
+  artwork: ArtworkBounds | null
+  /** SVG px per display unit, and that unit */
+  pxPerUnit: number
+  unit: Unit
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
@@ -41,6 +52,11 @@ export function SvgCanvas({
   hoveredId,
   onTogglePath,
   block,
+  showRuler,
+  onToggleRuler,
+  artwork,
+  pxPerUnit,
+  unit,
 }: SvgCanvasProps) {
   const outerRef = useRef<HTMLDivElement>(null)
   const svgWrapRef = useRef<HTMLDivElement>(null)
@@ -75,6 +91,18 @@ export function SvgCanvas({
       originY: a.top + (a.h - el.clientHeight / scale) / 2,
     }
   }, [getArea])
+
+  // Viewport size, for the ruler overlay
+  const [vp, setVp] = useState({ w: 0, h: 0 })
+  useEffect(() => {
+    const el = outerRef.current
+    if (!el) return
+    const update = () => setVp({ w: el.clientWidth, h: el.clientHeight })
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
 
   const userMovedRef = useRef(false)
   const blockFittedRef = useRef(false)
@@ -154,7 +182,14 @@ export function SvgCanvas({
     svgEl.setAttribute('viewBox', `${view.originX} ${view.originY} ${vbW} ${vbH}`)
     svgEl.setAttribute('width', String(vpW))
     svgEl.setAttribute('height', String(vpH))
-  }, [view, svgDims.w, svgDims.h])
+  }, [view, svgDims.w, svgDims.h, vp.w, vp.h])
+
+  // The container changed size (a side panel opened or closed, or the window was resized): refit the
+  // drawing unless the user has already positioned it themselves
+  useEffect(() => {
+    if (vp.w === 0 || viewRef.current.scale === 0 || userMovedRef.current) return
+    setView(getFitView())
+  }, [vp.w, vp.h, getFitView])
 
   // Cmd/ctrl tracking
   useEffect(() => {
@@ -457,6 +492,40 @@ export function SvgCanvas({
       )}
 
       <div ref={svgWrapRef} className="absolute inset-0" />
+
+      {showRuler && view.scale > 0 && vp.w > 0 && (
+        <CanvasRuler
+          view={view}
+          width={vp.w}
+          height={vp.h}
+          pxPerUnit={pxPerUnit}
+          unit={unit}
+          artwork={artwork}
+          light={previewMode === 'shaper'}
+        />
+      )}
+
+      <button
+        onClick={onToggleRuler}
+        onMouseDown={e => e.stopPropagation()}
+        onDoubleClick={e => e.stopPropagation()}
+        aria-pressed={showRuler}
+        title="Show rulers and the design's overall size"
+        className={[
+          'absolute bottom-3 right-3 flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+          showRuler
+            ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+            : previewMode === 'shaper'
+              ? 'border-neutral-400 bg-neutral-100/90 text-neutral-700 hover:bg-white'
+              : 'border-neutral-700 bg-neutral-900/85 text-neutral-400 hover:text-neutral-200',
+        ].join(' ')}
+      >
+        <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+          <rect x="1.5" y="5" width="13" height="6" rx="1" />
+          <path d="M4 5v2.5M6.5 5v1.5M9 5v2.5M11.5 5v1.5" />
+        </svg>
+        Ruler
+      </button>
 
       <div className="absolute bottom-3 left-1/2 -translate-x-1/2 pointer-events-none">
         <span className="text-xs text-neutral-600 bg-neutral-950/70 px-2 py-1 rounded">
