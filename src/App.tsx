@@ -1117,7 +1117,6 @@ export default function App() {
           <LayersPanel
             paths={paths}
             selectedIds={selectedIds}
-            onTogglePath={handleTogglePath}
             onSetSelection={setSelectedIds}
             onHoverPath={setHoveredId}
             onFocusPath={setFocusedId}

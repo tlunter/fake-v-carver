@@ -9,7 +9,6 @@ import { Checkbox } from './Checkbox'
 interface LayersPanelProps {
   paths: SvgPathInfo[]
   selectedIds: Set<string>
-  onTogglePath: (id: string) => void
   onSetSelection: (ids: Set<string>) => void
   unit: Unit
   cutStatuses: Map<string, CutStatus>
@@ -37,6 +36,64 @@ const CUT_TYPE_META: Record<string, { label: string; color: string }> = {
   pocket: { label: 'Pocket', color: '#f59e0b' },
   online: { label: 'On-line', color: '#38bdf8' },
   unknown: { label: 'Other', color: '#737373' },
+}
+
+type CutMode = 'drawn' | 'vcarve' | 'rounded'
+
+const MODE_LABEL: Record<CutMode, string> = { drawn: 'As drawn', vcarve: 'V-carve', rounded: 'Rounded' }
+
+/** How a layer is cut: as drawn, V-carved into rings, or with a core box bit rounding the pocket edge. */
+function CutModeControl({
+  id, mode, options, roundedDisabled, onChange, onFocus, onBlur,
+}: {
+  id: string
+  mode: CutMode
+  options: CutMode[]
+  roundedDisabled: boolean
+  onChange: (mode: CutMode) => void
+  onFocus: () => void
+  onBlur: () => void
+}) {
+  return (
+    <div role="radiogroup" aria-label={`Cut style for ${id}`} className="flex w-full overflow-hidden rounded border border-neutral-700 text-[11px]">
+      {options.map(m => {
+        const disabled = m === 'rounded' && roundedDisabled
+        return (
+          <button
+            key={m}
+            role="radio"
+            aria-checked={mode === m}
+            disabled={disabled}
+            onClick={() => onChange(m)}
+            onFocus={onFocus}
+            onBlur={onBlur}
+            title={
+              disabled
+                ? 'Add a core box bit in the bit library to round pocket edges'
+                : m === 'drawn'
+                  ? 'Cut it the way the SVG draws it, to the depth you enter'
+                  : m === 'vcarve'
+                    ? 'Fill the shape with chamfered V-bit passes'
+                    : 'Round the pocket edge with a core box bit, with a flat floor inside'
+            }
+            className={[
+              'flex-1 px-2 py-0.5 transition-colors',
+              mode === m
+                ? m === 'vcarve'
+                  ? 'bg-blue-500/25 text-blue-200'
+                  : m === 'rounded'
+                    ? 'bg-amber-500/25 text-amber-200'
+                    : 'bg-neutral-700 text-neutral-100'
+                : 'bg-neutral-950 text-neutral-400 hover:text-neutral-200',
+              disabled ? 'cursor-not-allowed opacity-40 hover:text-neutral-400' : '',
+            ].join(' ')}
+          >
+            {MODE_LABEL[m]}
+          </button>
+        )
+      })}
+    </div>
+  )
 }
 
 function Chevron({ open }: { open: boolean }) {
@@ -112,7 +169,6 @@ function LockIcon() {
 export function LayersPanel({
   paths,
   selectedIds,
-  onTogglePath,
   onSetSelection,
   unit,
   cutStatuses,
@@ -239,11 +295,11 @@ export function LayersPanel({
                   </button>
                   {closed.length > 0 && (
                     <Checkbox
-                      title={`Toggle all ${meta.label.toLowerCase()} layers`}
+                      title={`V-carve all ${meta.label.toLowerCase()} layers`}
                       checked={groupSelected === closed.length}
                       indeterminate={groupSelected > 0 && groupSelected < closed.length}
                       onChange={on => setGroupSelected(items, on)}
-                      aria-label={`Toggle all ${meta.label.toLowerCase()} layers`}
+                      aria-label={`V-carve all ${meta.label.toLowerCase()} layers`}
                     />
                   )}
                 </div>
@@ -253,6 +309,19 @@ export function LayersPanel({
                     {items.map(p => {
                       const isSelected = selectedIds.has(p.id)
                       const vcarved = p.isClosed && isSelected
+                      const roundedBit = p.cutType === 'pocket' && p.isClosed ? coreBoxBits.find(b => b.id === flatBitOverrides[p.id]) : undefined
+                      const rounded = !vcarved && !!roundedBit
+                      const mode: CutMode = vcarved ? 'vcarve' : rounded ? 'rounded' : 'drawn'
+                      const modeOptions: CutMode[] = p.cutType === 'pocket' ? ['drawn', 'vcarve', 'rounded'] : ['drawn', 'vcarve']
+                      const setMode = (next: CutMode) => {
+                        if (next === mode) return
+                        const sel = new Set(selectedIds)
+                        if (next === 'vcarve') sel.add(p.id)
+                        else sel.delete(p.id)
+                        onSetSelection(sel)
+                        if (next === 'rounded') onFlatBitOverride(p.id, flatBitOverrides[p.id] && coreBoxBits.some(b => b.id === flatBitOverrides[p.id]) ? flatBitOverrides[p.id] : coreBoxBits[0].id)
+                        else if (coreBoxBits.some(b => b.id === flatBitOverrides[p.id])) onFlatBitOverride(p.id, '')
+                      }
                       const values = vcarved ? initialOffsets : manualDepths
                       const onChange = vcarved ? onInitialOffset : onManualDepth
                       const hasValue = (values[p.id] ?? '') !== ''
@@ -269,12 +338,6 @@ export function LayersPanel({
                           ].join(' ')}
                         >
                           <div className="flex items-center gap-2 text-xs">
-                            <Checkbox
-                              checked={isSelected}
-                              disabled={!p.isClosed}
-                              onChange={() => onTogglePath(p.id)}
-                              aria-label={`V-carve ${p.id}`}
-                            />
                             <span
                               className={`flex-1 truncate ${vcarved ? 'text-neutral-50' : 'text-neutral-300'}`}
                               title={p.id}
@@ -289,9 +352,23 @@ export function LayersPanel({
                             )}
                           </div>
 
-                          <div className="mt-1.5 flex items-center gap-2 pl-6 text-[11px]">
-                            <span className={vcarved ? 'text-blue-300' : 'text-neutral-500'}>
-                              {vcarved ? 'V-carve +depth' : 'Cut depth'}
+                          {p.isClosed && (
+                            <div className="mt-1.5 pl-1">
+                              <CutModeControl
+                                id={p.id}
+                                mode={mode}
+                                options={modeOptions}
+                                roundedDisabled={coreBoxBits.length === 0}
+                                onChange={setMode}
+                                onFocus={() => onFocusPath(p.id)}
+                                onBlur={() => onFocusPath(null)}
+                              />
+                            </div>
+                          )}
+
+                          <div className="mt-1.5 flex items-center gap-2 pl-1 text-[11px]">
+                            <span className={vcarved ? 'text-blue-300' : rounded ? 'text-amber-300' : 'text-neutral-500'}>
+                              {vcarved ? 'Depth offset' : rounded ? 'Floor depth' : 'Cut depth'}
                             </span>
                             <div
                               className={[
@@ -315,7 +392,7 @@ export function LayersPanel({
                             </div>
                           </div>
 
-                          <div className="mt-1 flex flex-wrap items-start gap-x-2 gap-y-1 pl-6 text-[11px]">
+                          <div className="mt-1 flex flex-wrap items-start gap-x-2 gap-y-1 pl-1 text-[11px]">
                             <div className="flex-none whitespace-nowrap">
                               <StatusLine
                                 status={cutStatuses.get(p.id)}
@@ -339,14 +416,14 @@ export function LayersPanel({
                                 ))}
                               </select>
                             )}
-                            {!usesVBit(p, isSelected) && p.isClosed && (
+                            {mode === 'drawn' && !usesVBit(p, isSelected) && p.isClosed && (
                               <select
-                                value={flatBitOverrides[p.id] && (flatBits.some(b => b.id === flatBitOverrides[p.id]) || (p.cutType === 'pocket' && coreBoxBits.some(b => b.id === flatBitOverrides[p.id]))) ? flatBitOverrides[p.id] : ''}
+                                value={flatBitOverrides[p.id] && flatBits.some(b => b.id === flatBitOverrides[p.id]) ? flatBitOverrides[p.id] : ''}
                                 onChange={e => onFlatBitOverride(p.id, e.target.value)}
                                 onFocus={() => onFocusPath(p.id)}
                                 onBlur={() => onFocusPath(null)}
                                 aria-label={`Flat bit for ${p.id}`}
-                                title={p.cutType === 'pocket' && coreBoxBits.length > 0 ? 'Bit for this layer. Auto picks the smallest flat bit that reaches the depth; a core box bit rounds the pocket edge.' : 'Flat bit for this layer. Auto picks the smallest bit that reaches the depth.'}
+                                title="Flat bit for this layer. Auto picks the smallest bit that reaches the depth."
                                 className="ml-auto max-w-[9.5rem] flex-shrink-0 truncate rounded border border-neutral-700 bg-neutral-950 px-1.5 py-0.5 text-neutral-300 focus:outline-none focus:border-blue-500"
                               >
                                 <option value="">
@@ -360,9 +437,21 @@ export function LayersPanel({
                                     {fmtLength(b.diameter, unit)} · to {fmtLength(b.maxDepth, unit)}
                                   </option>
                                 ))}
-                                {p.cutType === 'pocket' && coreBoxBits.map(b => (
+                              </select>
+                            )}
+                            {rounded && (
+                              <select
+                                value={roundedBit?.id ?? ''}
+                                onChange={e => onFlatBitOverride(p.id, e.target.value)}
+                                onFocus={() => onFocusPath(p.id)}
+                                onBlur={() => onFocusPath(null)}
+                                aria-label={`Core box bit for ${p.id}`}
+                                title="Core box bit that rounds this pocket's edge"
+                                className="ml-auto max-w-[9.5rem] flex-shrink-0 truncate rounded border border-neutral-700 bg-neutral-950 px-1.5 py-0.5 text-neutral-300 focus:outline-none focus:border-blue-500"
+                              >
+                                {coreBoxBits.map(b => (
                                   <option key={b.id} value={b.id}>
-                                    Rounded edge · {fmtLength(b.diameter, unit)} core box
+                                    {fmtLength(b.diameter, unit)} core box · to {fmtLength(b.maxDepth, unit)}
                                   </option>
                                 ))}
                               </select>
