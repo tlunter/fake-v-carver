@@ -58,7 +58,8 @@ export function ticksBetween(min: number, max: number, step: RulerStep): Tick[] 
   // Guard against absurd counts if a caller passes a tiny step for a huge range
   if (last - first > 2000) return ticks
   for (let i = first; i <= last; i++) {
-    const value = i * step.minor
+    // `+ 0` turns -0 (from ceil of a tiny negative) into 0
+    const value = i * step.minor + 0
     const ratio = value / step.major
     ticks.push({ value, major: Math.abs(ratio - Math.round(ratio)) < 1e-6 })
   }
