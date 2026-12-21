@@ -31,11 +31,13 @@ export type CutType = 'online' | 'exterior' | 'interior' | 'pocket' | 'guide' | 
 export const SELECTABLE_CUT_TYPES = new Set<CutType>(['online', 'interior', 'exterior', 'pocket', 'unknown'])
 
 /**
- * Cut types that are auto-selected on file load for V-carve ring generation.
- * Pocket, guide, anchor and unknown are purposefully excluded, but pocket
- * and unknown paths can still be selected manually by the user.
+ * Cut types a closed layer can be V-carved as. Exterior and interior cuts follow an outline, so carving
+ * them doesn't make sense. 'unknown' stays so paths with unrecognized colors can still be carved.
  */
-export const AUTO_SELECTED_CUT_TYPES = new Set<CutType>(['online', 'interior', 'exterior'])
+export const VCARVABLE_CUT_TYPES = new Set<CutType>(['online', 'pocket', 'unknown'])
+
+/** Cut types that are V-carved automatically on file load; pocket and unknown can still be chosen by the user. */
+export const AUTO_SELECTED_CUT_TYPES = new Set<CutType>(['online'])
 
 export interface SvgPathInfo {
   /** Unique ID within the parsed set */

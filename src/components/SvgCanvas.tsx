@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import type { SvgPathInfo } from '../lib/svgParser'
-import { SELECTABLE_CUT_TYPES, parseSvgDims } from '../lib/svgParser'
+import { SELECTABLE_CUT_TYPES, VCARVABLE_CUT_TYPES, parseSvgDims } from '../lib/svgParser'
 import type { GeneratedRing } from '../lib/svgExporter'
 import { passColor } from '../lib/passColor'
 import { SHAPER_GUIDE_FILL, SHAPER_ONLINE_STROKE } from '../lib/shaperColors'
@@ -372,8 +372,10 @@ export function SvgCanvas({
         hitEl.style.vectorEffect = 'non-scaling-stroke'
 
         const id = pathInfo.id
+        const carvable = VCARVABLE_CUT_TYPES.has(pathInfo.cutType)
         const handler = (e: MouseEvent) => {
           if (!e.metaKey && !e.ctrlKey) return
+          if (!carvable) return
           e.stopPropagation()
           onTogglePath(id)
         }

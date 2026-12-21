@@ -1,15 +1,16 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CutType, SvgPathInfo } from '../lib/svgParser'
-import { SELECTABLE_CUT_TYPES } from '../lib/svgParser'
+import { SELECTABLE_CUT_TYPES, VCARVABLE_CUT_TYPES } from '../lib/svgParser'
+import { CHANGEABLE_CUT_TYPES, CUT_TYPE_LABEL } from '../lib/cutTypes'
 import type { CoreBoxBit, CutStatus, FlatBit, VBit } from '../lib/bits'
 import { fmtBit, fmtDepthNumber, fmtLength, fmtVBitOption, usesVBit } from '../lib/bits'
 import type { Unit } from '../lib/vcarve'
-import { Checkbox } from './Checkbox'
 
 interface LayersPanelProps {
   paths: SvgPathInfo[]
   selectedIds: Set<string>
   onSetSelection: (ids: Set<string>) => void
+  onCutType: (id: string, type: string) => void
   unit: Unit
   cutStatuses: Map<string, CutStatus>
   vbits: VBit[]
@@ -96,6 +97,101 @@ function CutModeControl({
   )
 }
 
+/** "⋯" button that opens a small menu for changing a layer's Shaper cut type. */
+function LayerMenu({
+  id, cutType, onCutType, onFocus, onBlur,
+}: {
+  id: string
+  cutType: string
+  onCutType: (type: string) => void
+  onFocus: () => void
+  onBlur: () => void
+}) {
+  const [pos, setPos] = useState<{ x: number; y: number; up: boolean } | null>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const open = pos !== null
+
+  useEffect(() => {
+    if (!open) return
+    const close = () => setPos(null)
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Element | null
+      if (!t?.closest(`[data-layer-menu="${CSS.escape(id)}"]`) && !buttonRef.current?.contains(t)) close()
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', close, true)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', close, true)
+    }
+  }, [open, id])
+
+  const toggle = () => {
+    if (open) return setPos(null)
+    const r = buttonRef.current?.getBoundingClientRect()
+    if (!r) return
+    // Open upward when there isn't room below
+    const up = window.innerHeight - r.bottom < 190
+    setPos({ x: r.right, y: up ? r.top : r.bottom, up })
+  }
+
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        onClick={toggle}
+        onFocus={onFocus}
+        onBlur={onBlur}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Layer menu for ${id}`}
+        title="Change this layer's cut type"
+        className={[
+          'flex h-5 w-5 flex-none items-center justify-center rounded transition-colors',
+          open ? 'bg-neutral-700 text-neutral-100' : 'text-neutral-500 hover:bg-neutral-800 hover:text-neutral-200',
+        ].join(' ')}
+      >
+        <svg viewBox="0 0 16 16" className="h-4 w-4" fill="currentColor">
+          <circle cx="3.5" cy="8" r="1.3" />
+          <circle cx="8" cy="8" r="1.3" />
+          <circle cx="12.5" cy="8" r="1.3" />
+        </svg>
+      </button>
+      {pos && (
+        <div
+          role="menu"
+          aria-label={`Cut type for ${id}`}
+          data-layer-menu={id}
+          style={{ position: 'fixed', left: Math.max(8, pos.x - 150), top: pos.up ? undefined : pos.y + 4, bottom: pos.up ? window.innerHeight - pos.y + 4 : undefined, width: 150 }}
+          className="z-50 rounded-md border border-neutral-700 bg-neutral-900 py-1 text-xs shadow-xl"
+        >
+          <div className="px-3 pb-1 pt-0.5 text-[10px] uppercase tracking-wider text-neutral-500">Cut type</div>
+          {!CHANGEABLE_CUT_TYPES.includes(cutType as never) && (
+            <div className="px-3 py-1 text-neutral-500">Currently {CUT_TYPE_LABEL[cutType] ?? cutType}</div>
+          )}
+          {CHANGEABLE_CUT_TYPES.map(t => (
+            <button
+              key={t}
+              role="menuitemradio"
+              aria-checked={cutType === t}
+              onClick={() => { setPos(null); if (t !== cutType) onCutType(t) }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-neutral-200 hover:bg-neutral-800"
+            >
+              <span className="w-3 text-emerald-400">{cutType === t ? '✓' : ''}</span>
+              {CUT_TYPE_LABEL[t]}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
 function Chevron({ open }: { open: boolean }) {
   return (
     <svg
@@ -170,6 +266,7 @@ export function LayersPanel({
   paths,
   selectedIds,
   onSetSelection,
+  onCutType,
   unit,
   cutStatuses,
   vbits,
@@ -191,8 +288,8 @@ export function LayersPanel({
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
 
   const layers = useMemo(() => paths.filter(p => SELECTABLE_CUT_TYPES.has(p.cutType)), [paths])
-  const selectable = layers.filter(p => p.isClosed)
-  const selectedCount = selectable.filter(p => selectedIds.has(p.id)).length
+  const carvable = layers.filter(p => p.isClosed && VCARVABLE_CUT_TYPES.has(p.cutType))
+  const selectedCount = carvable.filter(p => selectedIds.has(p.id)).length
   const skippedCount = layers.filter(p => {
     const st = cutStatuses.get(p.id)?.state
     return st === 'needs-depth' || st === 'no-bit'
@@ -214,34 +311,16 @@ export function LayersPanel({
       return next
     })
 
-  const setGroupSelected = (items: SvgPathInfo[], on: boolean) => {
-    const next = new Set(selectedIds)
-    for (const p of items) {
-      if (!p.isClosed) continue
-      if (on) next.add(p.id)
-      else next.delete(p.id)
-    }
-    onSetSelection(next)
-  }
-
-  const invert = () => {
-    const next = new Set(selectedIds)
-    for (const p of selectable) {
-      if (next.has(p.id)) next.delete(p.id)
-      else next.add(p.id)
-    }
-    onSetSelection(next)
-  }
-
-  const linkBtn =
-    'text-neutral-400 hover:text-neutral-100 disabled:text-neutral-600 disabled:cursor-not-allowed transition-colors'
-
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-baseline justify-between">
         <h2 className="text-sm font-semibold text-neutral-300 uppercase tracking-wider">Layers</h2>
         <span className="text-xs text-neutral-500">
-          <span className="text-blue-400 font-medium">{selectedCount}</span> v-carved of {selectable.length}
+          {selectedCount > 0 && (
+            <>
+              <span className="text-blue-400 font-medium">{selectedCount}</span> v-carved
+            </>
+          )}
         </span>
       </div>
 
@@ -259,26 +338,12 @@ export function LayersPanel({
         className="w-full bg-neutral-900 border border-neutral-700 focus:border-blue-500 focus:outline-none rounded-md px-2.5 py-1.5 text-xs text-neutral-200 placeholder:text-neutral-600"
       />
 
-      <div className="flex gap-3 text-xs">
-        <button className={linkBtn} onClick={() => onSetSelection(new Set(selectable.map(p => p.id)))} disabled={selectedCount === selectable.length}>
-          All
-        </button>
-        <button className={linkBtn} onClick={() => onSetSelection(new Set())} disabled={selectedCount === 0}>
-          None
-        </button>
-        <button className={linkBtn} onClick={invert} disabled={selectable.length === 0}>
-          Invert
-        </button>
-      </div>
-
       {groups.length === 0 ? (
         <p className="text-sm text-neutral-500">{q ? 'No layers match.' : 'No paths found.'}</p>
       ) : (
         <div className="flex flex-col gap-3">
           {groups.map(({ type, items }) => {
             const meta = CUT_TYPE_META[type]
-            const closed = items.filter(p => p.isClosed)
-            const groupSelected = closed.filter(p => selectedIds.has(p.id)).length
             const isOpen = !collapsed.has(type)
             return (
               <section key={type} className="flex flex-col gap-1">
@@ -293,15 +358,6 @@ export function LayersPanel({
                     <span className="text-xs font-medium text-neutral-300">{meta.label}</span>
                     <span className="text-xs text-neutral-600">{items.length}</span>
                   </button>
-                  {closed.length > 0 && (
-                    <Checkbox
-                      title={`V-carve all ${meta.label.toLowerCase()} layers`}
-                      checked={groupSelected === closed.length}
-                      indeterminate={groupSelected > 0 && groupSelected < closed.length}
-                      onChange={on => setGroupSelected(items, on)}
-                      aria-label={`V-carve all ${meta.label.toLowerCase()} layers`}
-                    />
-                  )}
                 </div>
 
                 {isOpen && (
@@ -312,7 +368,7 @@ export function LayersPanel({
                       const roundedBit = p.cutType === 'pocket' && p.isClosed ? coreBoxBits.find(b => b.id === flatBitOverrides[p.id]) : undefined
                       const rounded = !vcarved && !!roundedBit
                       const mode: CutMode = vcarved ? 'vcarve' : rounded ? 'rounded' : 'drawn'
-                      const modeOptions: CutMode[] = p.cutType === 'pocket' ? ['drawn', 'vcarve', 'rounded'] : ['drawn', 'vcarve']
+                      const modeOptions: CutMode[] = p.cutType === 'pocket' ? ['drawn', 'vcarve', 'rounded'] : VCARVABLE_CUT_TYPES.has(p.cutType) ? ['drawn', 'vcarve'] : ['drawn']
                       const setMode = (next: CutMode) => {
                         if (next === mode) return
                         const sel = new Set(selectedIds)
@@ -344,6 +400,15 @@ export function LayersPanel({
                             >
                               {p.id}
                             </span>
+                            {p.isClosed && (
+                              <LayerMenu
+                                id={p.id}
+                                cutType={p.cutType}
+                                onCutType={t => onCutType(p.id, t)}
+                                onFocus={() => onFocusPath(p.id)}
+                                onBlur={() => onFocusPath(null)}
+                              />
+                            )}
                             {!p.isClosed && (
                               <span className="flex items-center gap-1 text-neutral-500">
                                 <LockIcon />
@@ -352,7 +417,7 @@ export function LayersPanel({
                             )}
                           </div>
 
-                          {p.isClosed && (
+                          {p.isClosed && modeOptions.length > 1 && (
                             <div className="mt-1.5 pl-1">
                               <CutModeControl
                                 id={p.id}

@@ -4,7 +4,9 @@ import { SvgCanvas } from './components/SvgCanvas'
 import { SettingsPanel } from './components/SettingsPanel'
 import { InfoPanel } from './components/InfoPanel'
 import { LayersPanel } from './components/LayersPanel'
-import { parseSvg, parseSvgDims, flattenPath, buildTransformFromAttributes, AUTO_SELECTED_CUT_TYPES, SELECTABLE_CUT_TYPES } from './lib/svgParser'
+import { parseSvg, parseSvgDims, flattenPath, buildTransformFromAttributes, AUTO_SELECTED_CUT_TYPES, SELECTABLE_CUT_TYPES, VCARVABLE_CUT_TYPES } from './lib/svgParser'
+import type { CutType } from './lib/svgParser'
+import { retypeSvg } from './lib/cutTypes'
 import type { SvgPathInfo, Point } from './lib/svgParser'
 import { degToRad, computePxPerMm, DEFAULT_DPI } from './lib/vcarve'
 import { computeRingsAsync } from './lib/ringsClient'
@@ -92,7 +94,27 @@ export default function App() {
   const [fileName, setFileName] = useState<string>('design.svg')
 
   // --- Parsed paths ---
-  const [paths, setPaths] = useState<SvgPathInfo[]>([])
+  const [rawPaths, setPaths] = useState<SvgPathInfo[]>([])
+  // Layers switched to a different Shaper cut type than their SVG colors say ('' = back to the SVG's own)
+  const [cutTypeOverrides, setCutTypeOverrides] = useState<Record<string, string>>({})
+  const paths = useMemo(
+    () =>
+      rawPaths.map(p => {
+        const t = cutTypeOverrides[p.id]
+        return t && p.isClosed ? { ...p, cutType: t as CutType } : p
+      }),
+    [rawPaths, cutTypeOverrides]
+  )
+  // The SVG with any changed cut types painted in, so the canvas, the export and a re-import agree
+  const paintedSvgText = useMemo(() => {
+    if (!svgText) return svgText
+    const byIdx = new Map<number, CutType>()
+    for (const p of rawPaths) {
+      const t = cutTypeOverrides[p.id]
+      if (t && p.isClosed) byIdx.set(p.vcarveIdx, t as CutType)
+    }
+    return retypeSvg(svgText, byIdx)
+  }, [svgText, rawPaths, cutTypeOverrides])
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   // Manual cut depths (in the current unit) for paths that are not v-carved, keyed by path id
   const [hoveredId, setHoveredId] = useState<string | null>(null)
@@ -212,12 +234,18 @@ export default function App() {
     let defaultV = stored.defaultVBitId
     let vOverrides = pickKnown(stored.vbitOverrides, knownIds)
     let fOverrides = pickKnown(stored.flatBitOverrides, knownIds)
+    let typeOverrides = pickKnown(stored.cutTypes, closedIds)
     // Auto-select closed exterior/interior/online paths; a stored selection takes precedence
+    const typeOf = (p: SvgPathInfo) => ((typeOverrides[p.id] || p.cutType) as CutType)
+    const canCarve = (id: string) => {
+      const p = extractedPaths.find(x => x.id === id)
+      return !!p && p.isClosed && VCARVABLE_CUT_TYPES.has(typeOf(p))
+    }
     let selection: Set<string> = stored.selection
-      ? new Set(stored.selection.filter(id => closedIds.has(id)))
+      ? new Set(stored.selection.filter(canCarve))
       : new Set(
           extractedPaths
-            .filter(p => p.isClosed && AUTO_SELECTED_CUT_TYPES.has(p.cutType))
+            .filter(p => p.isClosed && AUTO_SELECTED_CUT_TYPES.has(typeOf(p)))
             .map(p => p.id)
         )
 
@@ -239,6 +267,8 @@ export default function App() {
         }
       }
 
+      // The file's own colors are the cut types now
+      typeOverrides = {}
       depths = {}
       offsets = {}
       for (const id of knownIds) {
@@ -259,12 +289,13 @@ export default function App() {
         vOverrides = pickKnown(resolved.vbitOverrides, knownIds)
         fOverrides = pickKnown(resolved.flatOverrides, knownIds)
       }
-      selection = new Set(imported.sourceIds.filter(id => closedIds.has(id) && !cfg?.layers[id]?.coreBox))
+      selection = new Set(imported.sourceIds.filter(id => canCarve(id) && !cfg?.layers[id]?.coreBox))
 
       // Make the restored values stick for next time
       saveDepths(name, {
         depths, offsets, selection: [...selection], passes: passesV, unit: unitV, dpi: dpiV,
         defaultVBitId: defaultV, vbitOverrides: vOverrides, flatBitOverrides: fOverrides,
+        cutTypes: Object.fromEntries(Object.keys(stored.cutTypes).map(k => [k, ''])),
       })
       showNote(
         `Loaded a converted file: ${selection.size} v-carved ${selection.size === 1 ? 'layer' : 'layers'}, ` +
@@ -281,6 +312,7 @@ export default function App() {
     setDefaultVBitId(defaultV)
     setVbitOverrides(vOverrides)
     setFlatBitOverrides(fOverrides)
+    setCutTypeOverrides(typeOverrides)
     setPasses(passesV)
     setUnit(unitV)
     setDpi(dpiV)
@@ -365,6 +397,29 @@ export default function App() {
     setFlatBitOverrides(prev => ({ ...prev, [id]: bitId }))
     saveDepths(fileName, { flatBitOverrides: { [id]: bitId } })
   }, [fileName])
+
+  const handleCutType = useCallback((id: string, type: string) => {
+    const detected = rawPaths.find(p => p.id === id)?.cutType
+    const value = type === detected ? '' : type
+    setCutTypeOverrides(prev => ({ ...prev, [id]: value }))
+    saveDepths(fileName, { cutTypes: { [id]: value } })
+    // Exterior and interior layers aren't V-carved, and only pockets can have a rounded edge
+    if (!VCARVABLE_CUT_TYPES.has(type as CutType)) {
+      setSelectedIds(prev => {
+        if (!prev.has(id)) return prev
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
+    }
+    if (type !== 'pocket') {
+      setFlatBitOverrides(prev => {
+        if (!tooling.bits.some(b => b.kind === 'corebox' && b.id === prev[id])) return prev
+        saveDepths(fileName, { flatBitOverrides: { [id]: '' } })
+        return { ...prev, [id]: '' }
+      })
+    }
+  }, [fileName, rawPaths, tooling.bits])
 
   const handleDefaultVBit = useCallback((id: string) => {
     setDefaultVBitId(id)
@@ -994,7 +1049,7 @@ export default function App() {
       defaultVBit: bitSpec(defaultVBit),
       layers,
     }
-    const outputSvg = buildOutputSvg(svgText, rings, selectedPathInfos, paths, depthAttrs, config)
+    const outputSvg = buildOutputSvg(paintedSvgText ?? svgText, rings, selectedPathInfos, paths, depthAttrs, config)
     void downloadSvg(outputSvg, fileName)
   }
 
@@ -1118,6 +1173,7 @@ export default function App() {
             paths={paths}
             selectedIds={selectedIds}
             onSetSelection={setSelectedIds}
+            onCutType={handleCutType}
             onHoverPath={setHoveredId}
             onFocusPath={setFocusedId}
             unit={unit}
@@ -1172,7 +1228,7 @@ export default function App() {
             </Suspense>
           ) : (
             <SvgCanvas
-              svgText={svgText}
+              svgText={paintedSvgText ?? svgText}
               paths={paths}
               selectedIds={selectedIds}
               rings={rings}
