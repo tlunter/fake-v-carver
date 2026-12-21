@@ -138,6 +138,14 @@ export function coreBoxRun(radius: number, floorDepth: number): number {
   return Math.sqrt(Math.max(0, radius * radius - r * r))
 }
 
+/**
+ * How far in from a pocket's outline a V-bit's centre line runs for a chamfer down to `floorDepth`: the cone just
+ * reaches the surface at the outline. Past the bit's cutting radius the cone stops widening, so the run is capped there.
+ */
+export function chamferRun(bit: VBit, floorDepth: number): number {
+  return Math.min(bit.diameter / 2, floorDepth * Math.tan((bit.angle / 2) * (Math.PI / 180)))
+}
+
 export function getVBits(bits: Bit[]): VBit[] {
   return bits.filter((b): b is VBit => b.kind === 'v')
 }
@@ -227,6 +235,8 @@ export type CutStatus =
   | { state: 'ok'; bit: Bit; depth: number; clamped: boolean }
   /** A pocket with a rounded edge: the core box bit cuts the edge, a flat pocket clears the middle */
   | { state: 'corebox'; bit: CoreBoxBit; depth: number; clamped: boolean }
+  /** A pocket with a chamfered edge: one V-bit pass cuts the edge down to a max depth, a flat pocket clears the middle */
+  | { state: 'chamfer'; bit: VBit; depth: number; clamped: boolean }
 
 /** Whether a layer is cut with a V-bit (v-carved, online, open, or unknown cut type). */
 export function usesVBit(path: SvgPathInfo, isSelected: boolean): boolean {
@@ -254,7 +264,7 @@ export function getCutStatus(
   unit: Unit,
   tooling: Tooling,
   vbit: VBit,
-  extra: { ringDepths?: DepthRange | null; flatOverride?: FlatBit | null; coreBox?: CoreBoxBit | null } = {}
+  extra: { ringDepths?: DepthRange | null; flatOverride?: FlatBit | null; coreBox?: CoreBoxBit | null; chamfer?: boolean } = {}
 ): CutStatus {
   if (path.isClosed && isSelected) {
     const range = extra.ringDepths ?? null
@@ -278,6 +288,12 @@ export function getCutStatus(
     return depth > vbit.maxDepth + 1e-9
       ? { state: 'no-bit', depth, chosen: false }
       : { state: 'ok', bit: vbit, depth, clamped }
+  }
+
+  if (extra.chamfer && path.cutType === 'pocket') {
+    return depth > vbit.maxDepth + 1e-9
+      ? { state: 'no-bit', depth, chosen: true }
+      : { state: 'chamfer', bit: vbit, depth, clamped }
   }
 
   if (extra.coreBox && path.cutType === 'pocket') {

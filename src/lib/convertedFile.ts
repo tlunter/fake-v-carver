@@ -30,6 +30,8 @@ export interface ExportLayerConfig {
   flat?: BitSpec
   /** A pocket with a rounded edge: `flat` is then its core box bit */
   coreBox?: boolean
+  /** A pocket with a chamfered edge, cut with the layer's V-bit */
+  chamfer?: boolean
 }
 
 export interface ExportConfig {

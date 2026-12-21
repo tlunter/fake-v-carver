@@ -14,7 +14,7 @@ import type { RingPathInput } from './lib/rings'
 import type { Unit, PassInfo } from './lib/vcarve'
 import { buildOutputSvg, downloadSvg } from './lib/svgExporter'
 import type { GeneratedRing } from './lib/svgExporter'
-import { loadTooling, saveTooling, resolveDefaultVBit, resolveLayerVBit, getVBits, getCutStatus, largestFlatDiameter, smallestFlatDiameter, getCoreBoxBits, coreBoxRun, FALLBACK_SIDE_GAP_IN } from './lib/bits'
+import { loadTooling, saveTooling, resolveDefaultVBit, resolveLayerVBit, getVBits, getCutStatus, largestFlatDiameter, smallestFlatDiameter, getCoreBoxBits, coreBoxRun, chamferRun, FALLBACK_SIDE_GAP_IN } from './lib/bits'
 import type { Tooling, FlatBit, DepthRange } from './lib/bits'
 import { fmtBit, fmtDepthNumber } from './lib/bits'
 import { loadDepths, saveDepths, pickKnown } from './lib/depthStorage'
@@ -131,6 +131,8 @@ export default function App() {
   const [vbitOverrides, setVbitOverrides] = useState<Record<string, string>>({})
   // Per-layer flat bit overrides; layers without one follow the smallest-bit-that-reaches rule
   const [flatBitOverrides, setFlatBitOverrides] = useState<Record<string, string>>({})
+  // Pocket layers with a chamfered edge instead of straight walls
+  const [chamfers, setChamfers] = useState<Record<string, string>>({})
   const defaultVBit = resolveDefaultVBit(tooling.bits, defaultVBitId)
   // The block's left/right/bottom gap: the largest flat bit in the catalog
   const sideGap = largestFlatDiameter(tooling.bits) ?? FALLBACK_SIDE_GAP_IN
@@ -235,6 +237,7 @@ export default function App() {
     let vOverrides = pickKnown(stored.vbitOverrides, knownIds)
     let fOverrides = pickKnown(stored.flatBitOverrides, knownIds)
     let typeOverrides = pickKnown(stored.cutTypes, closedIds)
+    let chamferV = pickKnown(stored.chamfers, closedIds)
     // Auto-select closed exterior/interior/online paths; a stored selection takes precedence
     const typeOf = (p: SvgPathInfo) => ((typeOverrides[p.id] || p.cutType) as CutType)
     const canCarve = (id: string) => {
@@ -269,6 +272,8 @@ export default function App() {
 
       // The file's own colors are the cut types now
       typeOverrides = {}
+      chamferV = {}
+      for (const [id, layer] of Object.entries(imported.config?.layers ?? {})) if (layer.chamfer && closedIds.has(id)) chamferV[id] = '1'
       depths = {}
       offsets = {}
       for (const id of knownIds) {
@@ -289,13 +294,14 @@ export default function App() {
         vOverrides = pickKnown(resolved.vbitOverrides, knownIds)
         fOverrides = pickKnown(resolved.flatOverrides, knownIds)
       }
-      selection = new Set(imported.sourceIds.filter(id => canCarve(id) && !cfg?.layers[id]?.coreBox))
+      selection = new Set(imported.sourceIds.filter(id => canCarve(id) && !cfg?.layers[id]?.coreBox && !cfg?.layers[id]?.chamfer))
 
       // Make the restored values stick for next time
       saveDepths(name, {
         depths, offsets, selection: [...selection], passes: passesV, unit: unitV, dpi: dpiV,
         defaultVBitId: defaultV, vbitOverrides: vOverrides, flatBitOverrides: fOverrides,
         cutTypes: Object.fromEntries(Object.keys(stored.cutTypes).map(k => [k, ''])),
+        chamfers: { ...Object.fromEntries(Object.keys(stored.chamfers).map(k => [k, ''])), ...chamferV },
       })
       showNote(
         `Loaded a converted file: ${selection.size} v-carved ${selection.size === 1 ? 'layer' : 'layers'}, ` +
@@ -313,6 +319,7 @@ export default function App() {
     setVbitOverrides(vOverrides)
     setFlatBitOverrides(fOverrides)
     setCutTypeOverrides(typeOverrides)
+    setChamfers(chamferV)
     setPasses(passesV)
     setUnit(unitV)
     setDpi(dpiV)
@@ -398,6 +405,12 @@ export default function App() {
     saveDepths(fileName, { flatBitOverrides: { [id]: bitId } })
   }, [fileName])
 
+  const handleChamfer = useCallback((id: string, on: boolean) => {
+    const value = on ? '1' : ''
+    setChamfers(prev => ({ ...prev, [id]: value }))
+    saveDepths(fileName, { chamfers: { [id]: value } })
+  }, [fileName])
+
   const handleCutType = useCallback((id: string, type: string) => {
     const detected = rawPaths.find(p => p.id === id)?.cutType
     const value = type === detected ? '' : type
@@ -413,6 +426,11 @@ export default function App() {
       })
     }
     if (type !== 'pocket') {
+      setChamfers(prev => {
+        if (!prev[id]) return prev
+        saveDepths(fileName, { chamfers: { [id]: '' } })
+        return { ...prev, [id]: '' }
+      })
       setFlatBitOverrides(prev => {
         if (!tooling.bits.some(b => b.kind === 'corebox' && b.id === prev[id])) return prev
         saveDepths(fileName, { flatBitOverrides: { [id]: '' } })
@@ -469,10 +487,11 @@ export default function App() {
         ringDepths: ringDepthRanges.get(p.id) ?? null,
         flatOverride: overrideBit,
         coreBox: coreBit,
+        chamfer: !!chamfers[p.id] && !selectedIds.has(p.id),
       }))
     }
     return m
-  }, [paths, selectedIds, manualDepths, unit, tooling, defaultVBitId, vbitOverrides, flatBitOverrides, ringDepthRanges])
+  }, [paths, selectedIds, manualDepths, unit, tooling, defaultVBitId, vbitOverrides, flatBitOverrides, chamfers, ringDepthRanges])
 
   // The block outlined on the 2D canvas, memoized so the canvas isn't redrawn on every keystroke
   const blockRect = useMemo(
@@ -603,7 +622,7 @@ export default function App() {
     return contours
   }, [])
 
-  // --- Rounded edges: a core box pass along each pocket's inset outline, plus a flat pocket inside it ---
+  // --- Rounded and chamfered edges: a core box or V-bit pass along each pocket's inset outline, plus a flat pocket inside it ---
   const [coreRings, setCoreRings] = useState<GeneratedRing[]>([])
   useEffect(() => {
     let cancelled = false
@@ -612,11 +631,12 @@ export default function App() {
       const pxPerInch = unit === 'in' ? pxPerUnit : pxPerUnit * 25.4
       for (const p of paths) {
         const status = cutStatuses.get(p.id)
-        if (status?.state !== 'corebox') continue
+        if (status?.state !== 'corebox' && status?.state !== 'chamfer') continue
         const contours = await getPathContours(p)
         if (cancelled) return
         if (!contours || contours.length === 0) continue
-        const insetPx = coreBoxRun(status.bit.diameter / 2, status.depth) * pxPerInch
+        const run = status.state === 'chamfer' ? chamferRun(status.bit, status.depth) : coreBoxRun(status.bit.diameter / 2, status.depth)
+        const insetPx = run * pxPerInch
         const depth = unit === 'mm' ? status.depth * 25.4 : status.depth
         const make = (passNumber: number, d: string): GeneratedRing => ({
           d,
@@ -630,7 +650,7 @@ export default function App() {
           },
         })
         for (const d of offsetContoursToCurves(contours, insetPx)) {
-          out.push({ ...make(1, d), coreBox: true })
+          out.push({ ...make(1, d), coreBox: status.state === 'corebox', chamfer: status.state === 'chamfer' })
           out.push({ ...make(2, d), pocket: true })
         }
       }
@@ -720,7 +740,7 @@ export default function App() {
     for (const layer of probeLayersRef.current) {
       const info = paths.find(p => p.id === layer.id)
       const status = cutStatusesRef.current.get(layer.id)
-      if (!info || !status || (status.state !== 'ok' && status.state !== 'vcarved' && status.state !== 'corebox')) continue
+      if (!info || !status || (status.state !== 'ok' && status.state !== 'vcarved' && status.state !== 'corebox' && status.state !== 'chamfer')) continue
       const [bx0, by0, bx1, by1] = layer.bbox
       const area = (bx1 - bx0) * (by1 - by0)
 
@@ -766,6 +786,8 @@ export default function App() {
     const lines: string[] = []
     if (status.state === 'vcarved') {
       lines.push(`V-carved · ${fmtBit(status.bit, unit)}`)
+    } else if (status.state === 'chamfer') {
+      lines.push(`pocket, chamfered edge · ${fmtBit(status.bit, unit)}`)
     } else if (status.state === 'corebox') {
       lines.push(`pocket, rounded edge · ${fmtBit(status.bit, unit)}`)
     } else if (status.state === 'ok') {
@@ -1013,7 +1035,7 @@ export default function App() {
     const m = new Map<string, string>()
     for (const p of paths) {
       if (p.isClosed && selectedIds.has(p.id)) continue
-      if (cutStatuses.get(p.id)?.state === 'corebox') continue
+      if (['corebox', 'chamfer'].includes(cutStatuses.get(p.id)?.state ?? '')) continue
       const n = parseFloat(manualDepths[p.id] ?? '')
       if (Number.isFinite(n) && n > 0) m.set(p.id, `${n}${unit}`)
     }
@@ -1023,7 +1045,7 @@ export default function App() {
   const handleDownload = () => {
     if (!svgText) return
     // Rounded-edge pockets are guides too: their cuts come from the generated passes
-    const selectedPathInfos = paths.filter(p => selectedIds.has(p.id) || cutStatuses.get(p.id)?.state === 'corebox')
+    const selectedPathInfos = paths.filter(p => selectedIds.has(p.id) || ['corebox', 'chamfer'].includes(cutStatuses.get(p.id)?.state ?? ''))
     const layers: Record<string, ExportLayerConfig> = {}
     for (const p of paths) {
       const layer: ExportLayerConfig = {}
@@ -1038,6 +1060,7 @@ export default function App() {
       const fOverride = tooling.bits.find(b => (b.kind === 'flat' || b.kind === 'corebox') && b.id === flatBitOverrides[p.id])
       if (fOverride) layer.flat = bitSpec(fOverride)
       if (fOverride?.kind === 'corebox' && cutStatuses.get(p.id)?.state === 'corebox') layer.coreBox = true
+      if (cutStatuses.get(p.id)?.state === 'chamfer') layer.chamfer = true
       if (Object.keys(layer).length > 0) layers[p.id] = layer
     }
     const config: ExportConfig = {
@@ -1174,6 +1197,8 @@ export default function App() {
             selectedIds={selectedIds}
             onSetSelection={setSelectedIds}
             onCutType={handleCutType}
+            chamfers={chamfers}
+            onChamfer={handleChamfer}
             onHoverPath={setHoveredId}
             onFocusPath={setFocusedId}
             unit={unit}

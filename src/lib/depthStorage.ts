@@ -21,6 +21,8 @@ export interface StoredDepths {
   flatBitOverrides: Record<string, string>
   /** Layers whose Shaper cut type was changed from what the SVG's colors say */
   cutTypes: Record<string, string>
+  /** Pocket layers with a chamfered edge ('1', or '' to clear) */
+  chamfers: Record<string, string>
   /** Display unit and SVG resolution for this file (null = never set) */
   unit: Unit | null
   dpi: number | null
@@ -44,6 +46,7 @@ export const EMPTY_STORED: StoredDepths = {
   passes: null,
   flatBitOverrides: {},
   cutTypes: {},
+  chamfers: {},
   unit: null,
   dpi: null,
   hideWaste: null,
@@ -68,6 +71,7 @@ export function normalizeStored(parsed: Record<string, unknown>): StoredDepths {
     passes: typeof parsed.passes === 'number' && parsed.passes >= 1 ? parsed.passes : null,
     flatBitOverrides: rec(parsed.flatBitOverrides),
     cutTypes: rec(parsed.cutTypes),
+    chamfers: rec(parsed.chamfers),
     unit: parsed.unit === 'in' || parsed.unit === 'mm' ? parsed.unit : null,
     dpi: typeof parsed.dpi === 'number' && parsed.dpi > 0 ? parsed.dpi : null,
     hideWaste: typeof parsed.hideWaste === 'boolean' ? parsed.hideWaste : null,
@@ -102,6 +106,7 @@ export function saveDepths(fileName: string, update: Partial<StoredDepths>): voi
     passes: update.passes !== undefined ? update.passes : stored.passes,
     flatBitOverrides: { ...stored.flatBitOverrides, ...update.flatBitOverrides },
     cutTypes: update.cutTypes ? { ...stored.cutTypes, ...update.cutTypes } : stored.cutTypes,
+    chamfers: update.chamfers ? { ...stored.chamfers, ...update.chamfers } : stored.chamfers,
     unit: update.unit !== undefined ? update.unit : stored.unit,
     dpi: update.dpi !== undefined ? update.dpi : stored.dpi,
     hideWaste: update.hideWaste !== undefined ? update.hideWaste : stored.hideWaste,
