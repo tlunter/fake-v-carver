@@ -7,10 +7,10 @@
  * with newlines and indent-based nesting.
  */
 
-import { downloadBlob, baseName } from './download'
+import { saveBlob, baseName } from './download'
 import type { PassInfo } from './vcarve'
 import type { SvgPathInfo } from './svgParser'
-import { SHAPER_NS, SHAPER_NS_PREFIX, SHAPER_GUIDE_FILL, SHAPER_ONLINE_STROKE } from './shaperColors'
+import { SHAPER_NS, SHAPER_NS_PREFIX, SHAPER_GUIDE_FILL, SHAPER_ONLINE_STROKE, SHAPER_POCKET_FILL } from './shaperColors'
 import type { ExportConfig } from './convertedFile'
 import { CONFIG_ELEMENT_ID, ORIGINAL_PAINT_ATTR, RINGS_GROUP_ID } from './convertedFile'
 
@@ -20,6 +20,10 @@ export interface GeneratedRing {
   passInfo: PassInfo
   /** ID of the original source path this ring was generated from */
   sourceId: string
+  /** Clears the area inside a ring where the V-carve stopped at the depth limit (filled path, not a groove) */
+  pocket?: boolean
+  /** The online pass of a core box bit along a pocket's inset outline, which cuts its rounded edge */
+  coreBox?: boolean
 }
 
 const INDENT = '  ' // two spaces per level
@@ -265,9 +269,15 @@ export function buildOutputSvg(
           const pathEl = doc.createElementNS('http://www.w3.org/2000/svg', 'path')
           pathEl.setAttribute('d', ring.d)
           pathEl.setAttributeNS(SHAPER_NS, 'shaper:cutDepth', ring.passInfo.cutDepthAttr)
-          // Online cut type: gray stroke, no fill
-          pathEl.setAttribute('fill', 'none')
-          pathEl.setAttribute('stroke', SHAPER_ONLINE_STROKE)
+          if (ring.pocket) {
+            // Pocket cut type: gray fill
+            pathEl.setAttribute('fill', SHAPER_POCKET_FILL)
+            pathEl.setAttribute('stroke', 'none')
+          } else {
+            // Online cut type: gray stroke, no fill
+            pathEl.setAttribute('fill', 'none')
+            pathEl.setAttribute('stroke', SHAPER_ONLINE_STROKE)
+          }
           passG.appendChild(pathEl)
         }
 
@@ -293,7 +303,7 @@ export function buildOutputSvg(
 /**
  * Trigger a browser download of the given text content.
  */
-export function downloadSvg(content: string, originalFileName: string): void {
+export async function downloadSvg(content: string, originalFileName: string): Promise<void> {
   const blob = new Blob([content], { type: 'image/svg+xml;charset=utf-8' })
-  downloadBlob(blob, `${baseName(originalFileName)}-vcarve.svg`)
+  await saveBlob(blob, `${baseName(originalFileName)}-vcarve.svg`, 'svg')
 }

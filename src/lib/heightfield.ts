@@ -5,9 +5,10 @@
  * Everything is in inches. The grid is uniform (cell = 1/ppi inches), origin at
  * the stock's top-left, x right, y down (same orientation as the SVG).
  *
- * Grid density depends on the requested quality (see DRAFT_QUALITY / FULL_QUALITY), reduced so large stock stays within the cell budget.
+ * Grid density depends on the stock's size and the requested quality (see densityFor): small stock gets a denser grid so it has as much detail across it as larger stock, and large stock is reduced to stay within the cell budget.
  *
  * Operations (each takes the deepest cut where they overlap, so order is irrelevant):
+ *  - coregroove: a core box bit (half-round tip) swept along polylines
  *  - vgroove:  a V-bit swept along polylines (cone, then straight-sided below the cutting diameter)
  *  - exterior: a flat bit swept along the outline offset outward by its radius
  *  - interior: a flat bit swept along the outline offset inward by its radius
@@ -17,7 +18,7 @@
  * rasterizing and using exact distance transforms rather than ideal outlines.
  */
 
-export type PlanOpKind = 'vgroove' | 'exterior' | 'interior' | 'pocket'
+export type PlanOpKind = 'vgroove' | 'coregroove' | 'exterior' | 'interior' | 'pocket'
 
 export interface PlanOp {
   kind: PlanOpKind
@@ -58,21 +59,36 @@ export interface HeightfieldResult {
 }
 
 export interface Quality {
-  /** Cells per inch to aim for */
-  targetPpi: number
+  /**
+   * Cells per inch for pieces that are large enough already. Detail is judged by how many cells span the
+   * piece, because the viewer fits the whole stock to the screen: a small piece at a fixed cells-per-inch
+   * has far fewer cells across it, and looks coarse.
+   */
+  minPpi: number
+  /** Cells to aim for across the stock's longer side; small stock is given a denser grid to reach it */
+  targetAcross: number
+  /** Ceiling on cells per inch, so tiny stock doesn't ask for absurd density */
+  maxPpi: number
   /** Upper bound on grid cells; denser targets are reduced to fit */
   maxCells: number
 }
 
 /** Quick, light result shown while values are being edited */
-export const DRAFT_QUALITY: Quality = { targetPpi: 96, maxCells: 2_000_000 }
+export const DRAFT_QUALITY: Quality = { minPpi: 96, targetAcross: 500, maxPpi: 1200, maxCells: 2_000_000 }
 /** Full-detail result computed once edits settle */
-export const FULL_QUALITY: Quality = { targetPpi: 384, maxCells: 16_000_000 }
+export const FULL_QUALITY: Quality = { minPpi: 384, targetAcross: 2000, maxPpi: 4000, maxCells: 16_000_000 }
+
+/** Cells per inch for a stock of this size at the given quality. */
+export function densityFor(width: number, height: number, quality: Quality): number {
+  const longest = Math.max(width, height, 1e-6)
+  const wanted = Math.max(quality.minPpi, quality.targetAcross / longest)
+  return Math.min(quality.maxPpi, wanted, Math.sqrt(quality.maxCells / Math.max(1e-6, width * height)))
+}
 
 const INF = 1e20
 
 export function computeHeightfield(plan: CutPlan, quality: Quality = FULL_QUALITY): HeightfieldResult {
-  const ppi = Math.min(quality.targetPpi, Math.sqrt(quality.maxCells / Math.max(1e-6, plan.width * plan.height)))
+  const ppi = densityFor(plan.width, plan.height, quality)
   const nx = Math.max(2, Math.ceil(plan.width * ppi))
   const ny = Math.max(2, Math.ceil(plan.height * ppi))
   const c = 1 / ppi
@@ -80,7 +96,7 @@ export function computeHeightfield(plan: CutPlan, quality: Quality = FULL_QUALIT
 
   for (const op of plan.ops) {
     if (op.depth <= 0 || op.contours.length === 0) continue
-    if (op.kind === 'vgroove') stampVGroove(cut, nx, ny, c, op)
+    if (op.kind === 'vgroove' || op.kind === 'coregroove') stampVGroove(cut, nx, ny, c, op)
     else stampMaskOp(cut, nx, ny, c, op)
   }
 
@@ -102,10 +118,12 @@ export function computeHeightfield(plan: CutPlan, quality: Quality = FULL_QUALIT
 function stampVGroove(cut: Float32Array, nx: number, ny: number, c: number, op: PlanOp) {
   const tanH = Math.tan(op.halfAngleRad ?? Math.PI / 6)
   const D = op.depth
+  // Core box bit: half-round tip of this radius (0 for a V-bit)
+  const core = op.kind === 'coregroove' ? op.radius : 0
   // Lateral reach of the bit at full depth: the cone widens until the cutting diameter, then it is straight-sided
-  const reach = Math.min(op.radius, D * tanH)
+  const reach = core > 0 ? core : Math.min(op.radius, D * tanH)
   // When the cutting diameter limits the reach, the groove has a vertical wall at the reach; soften it over one cell
-  const capped = op.radius < D * tanH
+  const capped = core > 0 ? D > core : op.radius < D * tanH
   const maxPiece = Math.max(c * 8, reach)
 
   for (const raw of op.contours) {
@@ -124,18 +142,18 @@ function stampVGroove(cut: Float32Array, nx: number, ny: number, c: number, op: 
           cut, nx, ny, c,
           ax + (bx - ax) * t0, ay + (by - ay) * t0,
           ax + (bx - ax) * t1, ay + (by - ay) * t1,
-          reach, tanH, D, capped
+          reach, tanH, D, capped, core
         )
       }
     }
-    if (count === 1) stampSegment(cut, nx, ny, c, pts[0], pts[1], pts[0], pts[1], reach, tanH, D, capped)
+    if (count === 1) stampSegment(cut, nx, ny, c, pts[0], pts[1], pts[0], pts[1], reach, tanH, D, capped, core)
   }
 }
 
 function stampSegment(
   cut: Float32Array, nx: number, ny: number, c: number,
   ax: number, ay: number, bx: number, by: number,
-  reach: number, tanH: number, D: number, capped: boolean
+  reach: number, tanH: number, D: number, capped: boolean, core: number
 ) {
   const lim = capped ? reach + c : reach
   const x0 = Math.max(0, Math.floor((Math.min(ax, bx) - lim) / c))
@@ -152,7 +170,8 @@ function stampSegment(
       t = t < 0 ? 0 : t > 1 ? 1 : t
       const s = Math.hypot(px - (ax + dx * t), py - (ay + dy * t))
       if (s > lim) continue
-      let z = D - s / tanH
+      let z = core > 0 ? D - core + Math.sqrt(Math.max(0, core * core - s * s)) : D - s / tanH
+      if (core > 0 && z <= 0) continue
       if (capped) {
         const cov = (reach - s) / c + 0.5
         if (cov <= 0) continue

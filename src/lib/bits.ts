@@ -30,7 +30,17 @@ export interface VBit {
   maxDepth: number
 }
 
-export type Bit = FlatBit | VBit
+/** A core box (round-nose) bit: its half-round tip leaves a rounded edge instead of a chamfer. */
+export interface CoreBoxBit {
+  id: string
+  kind: 'corebox'
+  /** Cutting diameter, inches; the tip is a half circle of half this radius */
+  diameter: number
+  /** Max cut depth, inches */
+  maxDepth: number
+}
+
+export type Bit = FlatBit | VBit | CoreBoxBit
 
 export interface Tooling {
   bits: Bit[]
@@ -106,6 +116,28 @@ export function largestFlatDiameter(bits: Bit[]): number | null {
   return largest
 }
 
+/** Diameter of the smallest flat (non-V) bit in the catalog, inches, or null if there are none. */
+export function smallestFlatDiameter(bits: Bit[]): number | null {
+  let smallest: number | null = null
+  for (const b of bits) if (b.kind === 'flat' && (smallest === null || b.diameter < smallest)) smallest = b.diameter
+  return smallest
+}
+
+export function getCoreBoxBits(bits: Bit[]): CoreBoxBit[] {
+  return bits.filter((b): b is CoreBoxBit => b.kind === 'corebox')
+}
+
+/**
+ * How far in from a pocket's outline a core box bit's centre line runs, and so how wide its rounded edge is.
+ * A floor at least one radius deep gets the full quarter circle (a straight wall above it); a shallower floor
+ * only reaches the part of the arc that lies below the surface, which is narrower than the radius.
+ */
+export function coreBoxRun(radius: number, floorDepth: number): number {
+  if (floorDepth >= radius) return radius
+  const r = radius - floorDepth
+  return Math.sqrt(Math.max(0, radius * radius - r * r))
+}
+
 export function getVBits(bits: Bit[]): VBit[] {
   return bits.filter((b): b is VBit => b.kind === 'v')
 }
@@ -166,9 +198,9 @@ export function fmtVBitOption(bit: VBit, unit: Unit): string {
 }
 
 export function fmtBit(bit: Bit, unit: Unit): string {
-  return bit.kind === 'v'
-    ? `${bit.angle}° V-bit`
-    : `${fmtLength(bit.diameter, unit)} bit`
+  if (bit.kind === 'v') return `${bit.angle}° V-bit`
+  if (bit.kind === 'corebox') return `${fmtLength(bit.diameter, unit)} core box`
+  return `${fmtLength(bit.diameter, unit)} bit`
 }
 
 // ---------------------------------------------------------------------------
@@ -193,6 +225,8 @@ export type CutStatus =
   | { state: 'needs-depth' }
   | { state: 'no-bit'; depth: number; /** true if the layer's chosen bit was overridden by the user */ chosen: boolean }
   | { state: 'ok'; bit: Bit; depth: number; clamped: boolean }
+  /** A pocket with a rounded edge: the core box bit cuts the edge, a flat pocket clears the middle */
+  | { state: 'corebox'; bit: CoreBoxBit; depth: number; clamped: boolean }
 
 /** Whether a layer is cut with a V-bit (v-carved, online, open, or unknown cut type). */
 export function usesVBit(path: SvgPathInfo, isSelected: boolean): boolean {
@@ -220,7 +254,7 @@ export function getCutStatus(
   unit: Unit,
   tooling: Tooling,
   vbit: VBit,
-  extra: { ringDepths?: DepthRange | null; flatOverride?: FlatBit | null } = {}
+  extra: { ringDepths?: DepthRange | null; flatOverride?: FlatBit | null; coreBox?: CoreBoxBit | null } = {}
 ): CutStatus {
   if (path.isClosed && isSelected) {
     const range = extra.ringDepths ?? null
@@ -244,6 +278,12 @@ export function getCutStatus(
     return depth > vbit.maxDepth + 1e-9
       ? { state: 'no-bit', depth, chosen: false }
       : { state: 'ok', bit: vbit, depth, clamped }
+  }
+
+  if (extra.coreBox && path.cutType === 'pocket') {
+    return depth > extra.coreBox.maxDepth + 1e-9
+      ? { state: 'no-bit', depth, chosen: true }
+      : { state: 'corebox', bit: extra.coreBox, depth, clamped }
   }
 
   // An explicit choice always wins over the automatic smallest-bit rule, but must still reach

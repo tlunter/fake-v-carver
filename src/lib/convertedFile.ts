@@ -4,7 +4,7 @@
  * Files exported before this existed are still recognised from their generated ring group.
  */
 
-import type { Bit, FlatBit, Tooling, VBit } from './bits'
+import type { Bit, CoreBoxBit, FlatBit, Tooling, VBit } from './bits'
 import { newBitId } from './bits'
 import type { Unit } from './vcarve'
 
@@ -28,6 +28,8 @@ export interface ExportLayerConfig {
   offset?: string
   vbit?: BitSpec
   flat?: BitSpec
+  /** A pocket with a rounded edge: `flat` is then its core box bit */
+  coreBox?: boolean
 }
 
 export interface ExportConfig {
@@ -75,7 +77,7 @@ const near = (a: number, b: number) => Math.abs(a - b) < 1e-4
 
 /**
  * Match the config's bits against the library, adding V-bits that are missing so the same cuts can be
- * reproduced. Flat bits are matched but never added.
+ * reproduced. Core box bits are added the same way. Flat bits are matched but never added.
  */
 export function resolveImportedBits(
   tooling: Tooling,
@@ -102,7 +104,14 @@ export function resolveImportedBits(
   const flatOverrides: Record<string, string> = {}
   for (const [id, layer] of Object.entries(cfg.layers)) {
     if (layer.vbit) vbitOverrides[id] = ensureV(layer.vbit).id
-    if (layer.flat) {
+    if (layer.flat && layer.coreBox) {
+      let core = bits.find((b): b is CoreBoxBit => b.kind === 'corebox' && near(b.diameter, layer.flat!.diameter))
+      if (!core) {
+        core = { id: newBitId(), kind: 'corebox', diameter: layer.flat.diameter, maxDepth: layer.flat.maxDepth }
+        bits = [...bits, core]
+      }
+      flatOverrides[id] = core.id
+    } else if (layer.flat) {
       const flat = bits.find((b): b is FlatBit => b.kind === 'flat' && near(b.diameter, layer.flat!.diameter))
       if (flat) flatOverrides[id] = flat.id
     }

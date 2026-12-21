@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
-import type { Bit, FlatBit, Tooling, VBit } from '../lib/bits'
+import type { Bit, CoreBoxBit, FlatBit, Tooling, VBit } from '../lib/bits'
 import { newBitId, normalizeTooling } from '../lib/bits'
 import type { Unit } from '../lib/vcarve'
 import { NumberField } from './NumberField'
@@ -35,6 +35,7 @@ export function BitsModal({ tooling, onTooling, defaultVBitId, onDefaultVBit, un
 
   const vbits = tooling.bits.filter((b): b is VBit => b.kind === 'v')
   const flats = tooling.bits.filter((b): b is FlatBit => b.kind === 'flat')
+  const coreBoxes = tooling.bits.filter((b): b is CoreBoxBit => b.kind === 'corebox')
 
   const updateBit = (id: string, patch: Partial<Bit>) =>
     onTooling({ ...tooling, bits: tooling.bits.map(b => (b.id === id ? ({ ...b, ...patch } as Bit) : b)) })
@@ -182,6 +183,45 @@ export function BitsModal({ tooling, onTooling, defaultVBitId, onDefaultVBit, un
               className="self-start text-xs text-neutral-400 hover:text-neutral-100 transition-colors"
             >
               + Add flat bit
+            </button>
+          </section>
+
+          <section className="flex flex-col gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-neutral-200">Core box bits</h3>
+              <p className="text-xs text-neutral-500 mt-0.5">
+                Round-nose bits that leave a rounded edge instead of a chamfer. Pick one on a pocket layer to round its edge; the flat bottom is pocketed inside the curve.
+              </p>
+            </div>
+            {coreBoxes.length > 0 && (
+              <div className="grid grid-cols-[1fr_1fr_2rem] gap-x-3 gap-y-2 items-center">
+                <span className={headClass}>Diameter ({u})</span>
+                <span className={headClass}>Max depth ({u})</span>
+                <span />
+                {coreBoxes.map(bit => (
+                  <div key={bit.id} className="contents">
+                    <NumberField
+                      value={toDisp(bit.diameter)}
+                      onCommit={v => updateBit(bit.id, { diameter: fromDisp(v) })}
+                      aria-label="Core box bit diameter"
+                      className={fieldClass}
+                    />
+                    <NumberField
+                      value={toDisp(bit.maxDepth)}
+                      onCommit={v => updateBit(bit.id, { maxDepth: fromDisp(v) })}
+                      aria-label="Core box bit max cut depth"
+                      className={fieldClass}
+                    />
+                    {removeBtn(bit.id)}
+                  </div>
+                ))}
+              </div>
+            )}
+            <button
+              onClick={() => addBit({ id: newBitId(), kind: 'corebox', diameter: 0.25, maxDepth: 0.5 })}
+              className="self-start text-xs text-neutral-400 hover:text-neutral-100 transition-colors"
+            >
+              + Add core box bit
             </button>
           </section>
         </div>

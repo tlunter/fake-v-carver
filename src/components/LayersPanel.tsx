@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { CutType, SvgPathInfo } from '../lib/svgParser'
 import { SELECTABLE_CUT_TYPES } from '../lib/svgParser'
-import type { CutStatus, FlatBit, VBit } from '../lib/bits'
+import type { CoreBoxBit, CutStatus, FlatBit, VBit } from '../lib/bits'
 import { fmtBit, fmtDepthNumber, fmtLength, fmtVBitOption, usesVBit } from '../lib/bits'
 import type { Unit } from '../lib/vcarve'
 import { Checkbox } from './Checkbox'
@@ -18,6 +18,7 @@ interface LayersPanelProps {
   vbitOverrides: Record<string, string>
   onVBitOverride: (id: string, bitId: string) => void
   flatBits: FlatBit[]
+  coreBoxBits: CoreBoxBit[]
   flatBitOverrides: Record<string, string>
   onFlatBitOverride: (id: string, bitId: string) => void
   manualDepths: Record<string, string>
@@ -81,6 +82,13 @@ function StatusLine({ status, unit, showBit }: { status: CutStatus | undefined; 
           {status.chosen ? "Chosen bit can't reach" : 'No bit reaches'} {fmtLength(status.depth, unit)} — not cut
         </span>
       )
+    case 'corebox':
+      return (
+        <span className="text-neutral-500">
+          Rounded edge{showBit ? ` · ${fmtBit(status.bit, unit)}` : ''}
+          {status.clamped && <span className="text-amber-400"> · clamped to thickness</span>}
+        </span>
+      )
     case 'ok':
       return (
         <span className="text-neutral-500">
@@ -113,6 +121,7 @@ export function LayersPanel({
   vbitOverrides,
   onVBitOverride,
   flatBits,
+  coreBoxBits,
   flatBitOverrides,
   onFlatBitOverride,
   manualDepths,
@@ -332,12 +341,12 @@ export function LayersPanel({
                             )}
                             {!usesVBit(p, isSelected) && p.isClosed && (
                               <select
-                                value={flatBitOverrides[p.id] && flatBits.some(b => b.id === flatBitOverrides[p.id]) ? flatBitOverrides[p.id] : ''}
+                                value={flatBitOverrides[p.id] && (flatBits.some(b => b.id === flatBitOverrides[p.id]) || (p.cutType === 'pocket' && coreBoxBits.some(b => b.id === flatBitOverrides[p.id]))) ? flatBitOverrides[p.id] : ''}
                                 onChange={e => onFlatBitOverride(p.id, e.target.value)}
                                 onFocus={() => onFocusPath(p.id)}
                                 onBlur={() => onFocusPath(null)}
                                 aria-label={`Flat bit for ${p.id}`}
-                                title="Flat bit for this layer. Auto picks the smallest bit that reaches the depth."
+                                title={p.cutType === 'pocket' && coreBoxBits.length > 0 ? 'Bit for this layer. Auto picks the smallest flat bit that reaches the depth; a core box bit rounds the pocket edge.' : 'Flat bit for this layer. Auto picks the smallest bit that reaches the depth.'}
                                 className="ml-auto max-w-[9.5rem] flex-shrink-0 truncate rounded border border-neutral-700 bg-neutral-950 px-1.5 py-0.5 text-neutral-300 focus:outline-none focus:border-blue-500"
                               >
                                 <option value="">
@@ -349,6 +358,11 @@ export function LayersPanel({
                                 {flatBits.map(b => (
                                   <option key={b.id} value={b.id}>
                                     {fmtLength(b.diameter, unit)} · to {fmtLength(b.maxDepth, unit)}
+                                  </option>
+                                ))}
+                                {p.cutType === 'pocket' && coreBoxBits.map(b => (
+                                  <option key={b.id} value={b.id}>
+                                    Rounded edge · {fmtLength(b.diameter, unit)} core box
                                   </option>
                                 ))}
                               </select>

@@ -25,6 +25,8 @@ export interface CutPlanInputs {
   widthPx: number
   heightPx: number
   vbitFor: (pathId: string) => VBit
+  /** Radius of the bit that clears the uncarved middle of a depth-limited V-carve: the smallest flat bit */
+  pocketRadius: number
   getContours: (path: SvgPathInfo) => Promise<Point[][] | null>
 }
 
@@ -55,24 +57,31 @@ export async function buildCutPlan(inputs: CutPlanInputs): Promise<BuiltPlan> {
   const { paths, rings, statuses, thickness, unit, pxPerInch } = inputs
   const ops: PlanOp[] = []
   const skippedIds = new Set<string>()
-  const EPS = 1e-9
 
-  // V-carve rings, grouped per source layer and pass
-  const groups = new Map<string, { sourceId: string; depth: number; contours: Float64Array[] }>()
+  // V-carve rings (already limited to the stock and bit depth), grouped per source layer and pass.
+  // Pocket rings clear the area left inside the last ring.
+  const groups = new Map<string, { sourceId: string; depth: number; pocket: boolean; core: boolean; contours: Float64Array[] }>()
   for (const ring of rings) {
-    const key = `${ring.sourceId}#${ring.passInfo.passNumber}`
+    const key = `${ring.sourceId}#${ring.passInfo.passNumber}#${ring.pocket ? 'p' : ring.coreBox ? 'c' : 'v'}`
     let g = groups.get(key)
     if (!g) {
       const depthIn = unit === 'mm' ? ring.passInfo.depth / 25.4 : ring.passInfo.depth
-      g = { sourceId: ring.sourceId, depth: Math.min(depthIn, thickness), contours: [] }
+      g = { sourceId: ring.sourceId, depth: Math.min(depthIn, thickness), pocket: !!ring.pocket, core: !!ring.coreBox, contours: [] }
       groups.set(key, g)
     }
     g.contours.push(parseRingD(ring.d, pxPerInch))
   }
   for (const g of groups.values()) {
+    if (g.core) {
+      // The core box bit's own profile is the rounded edge: one pass along the inset outline cuts it
+      const status = statuses.get(g.sourceId)
+      if (status?.state !== 'corebox') continue
+      ops.push({ kind: 'coregroove', depth: g.depth, radius: status.bit.diameter / 2, contours: g.contours, closed: true, sourceId: g.sourceId })
+      continue
+    }
     const vbit = inputs.vbitFor(g.sourceId)
-    if (g.depth > vbit.maxDepth + EPS) {
-      skippedIds.add(g.sourceId)
+    if (g.pocket) {
+      ops.push({ kind: 'pocket', depth: g.depth, radius: inputs.pocketRadius, contours: g.contours, closed: true, sourceId: g.sourceId })
       continue
     }
     ops.push({
@@ -90,7 +99,7 @@ export async function buildCutPlan(inputs: CutPlanInputs): Promise<BuiltPlan> {
   for (const p of paths) {
     if (!SELECTABLE_CUT_TYPES.has(p.cutType)) continue
     const status = statuses.get(p.id)
-    if (!status || status.state === 'vcarved') continue
+    if (!status || status.state === 'vcarved' || status.state === 'corebox') continue
     if (status.state !== 'ok') {
       skippedIds.add(p.id)
       continue
