@@ -122,7 +122,7 @@ export default function App() {
   const [manualDepths, setManualDepths] = useState<Record<string, string>>({})
   // Initial ring offset (in the current unit) for v-carved paths, keyed by path id
   const [initialOffsets, setInitialOffsets] = useState<Record<string, string>>({})
-  const [maxDepths, setMaxDepths] = useState<Record<string, string>>({})
+  const [floorDepths, setFloorDepths] = useState<Record<string, string>>({})
 
   // --- Settings ---
   // Bit library + stock thickness (lengths in inches), persisted globally
@@ -232,7 +232,7 @@ export default function App() {
     let passesV = stored.passes ?? 4
     let depths = pickKnown(stored.depths, knownIds)
     let offsets = pickKnown(stored.offsets, knownIds)
-    let maxes = pickKnown(stored.maxDepths, knownIds)
+    let floors = pickKnown(stored.floorDepths, knownIds)
     let defaultV = stored.defaultVBitId
     let vOverrides = pickKnown(stored.vbitOverrides, knownIds)
     let fOverrides = pickKnown(stored.flatBitOverrides, knownIds)
@@ -273,7 +273,7 @@ export default function App() {
       typeOverrides = {}
       depths = {}
       offsets = {}
-      maxes = {}
+      floors = {}
       for (const id of knownIds) {
         const layer = cfg?.layers[id]
         if (layer?.depth) depths[id] = layer.depth
@@ -282,7 +282,7 @@ export default function App() {
           if (parsed) depths[id] = String(parsed.value)
         }
         if (layer?.offset) offsets[id] = layer.offset
-        if (layer?.maxDepth) maxes[id] = layer.maxDepth
+        if (layer?.floorDepth) floors[id] = layer.floorDepth
       }
 
       if (cfg) {
@@ -297,7 +297,7 @@ export default function App() {
 
       // Make the restored values stick for next time
       saveDepths(name, {
-        depths, offsets, maxDepths: maxes, selection: [...selection], passes: passesV, unit: unitV, dpi: dpiV,
+        depths, offsets, floorDepths: floors, selection: [...selection], passes: passesV, unit: unitV, dpi: dpiV,
         defaultVBitId: defaultV, vbitOverrides: vOverrides, flatBitOverrides: fOverrides,
         cutTypes: Object.fromEntries(Object.keys(stored.cutTypes).map(k => [k, ''])),
       })
@@ -313,7 +313,7 @@ export default function App() {
     setView3d(null)
     setManualDepths(depths)
     setInitialOffsets(offsets)
-    setMaxDepths(maxes)
+    setFloorDepths(floors)
     setDefaultVBitId(defaultV)
     setVbitOverrides(vOverrides)
     setFlatBitOverrides(fOverrides)
@@ -547,7 +547,7 @@ export default function App() {
 
         const vbit = vbitFor(pathInfo.id)
         const offsetVal = parseFloat(initialOffsets[pathInfo.id] ?? '')
-        const maxVal = parseFloat(maxDepths[pathInfo.id] ?? '')
+        const floorVal = parseFloat(floorDepths[pathInfo.id] ?? '')
         inputs.push({
           id: pathInfo.id,
           contours: entry.contours,
@@ -555,7 +555,7 @@ export default function App() {
           halfAngleRad: degToRad(vbit.angle),
           bitRadiusPx: (vbit.diameter / 2) * (unit === 'in' ? pxPerUnit : pxPerUnit * 25.4),
           depthOffset: Number.isFinite(offsetVal) && offsetVal > 0 ? offsetVal : 0,
-          maxDepth: Number.isFinite(maxVal) && maxVal > 0 ? maxVal : null,
+          floorDepth: Number.isFinite(floorVal) && floorVal > 0 ? floorVal : null,
         })
       }
       if (gen !== computeGenRef.current) return
@@ -592,7 +592,7 @@ export default function App() {
     return () => {
       cancelJob?.()
     }
-  }, [svgText, paths, selectedIds, passes, unit, pxPerUnit, tooling.bits, defaultVBitId, vbitOverrides, initialOffsets, maxDepths])
+  }, [svgText, paths, selectedIds, passes, unit, pxPerUnit, tooling.bits, defaultVBitId, vbitOverrides, initialOffsets, floorDepths])
 
   /** Flattened geometry for any path (cached alongside the v-carve geometry). */
   const getPathContours = useCallback(async (p: SvgPathInfo): Promise<Point[][] | null> => {
@@ -1037,7 +1037,7 @@ export default function App() {
       if (selectedIds.has(p.id) && p.isClosed) {
         layer.selected = true
         if ((initialOffsets[p.id] ?? '') !== '') layer.offset = initialOffsets[p.id]
-        if ((maxDepths[p.id] ?? '') !== '') layer.maxDepth = maxDepths[p.id]
+        if ((floorDepths[p.id] ?? '') !== '') layer.floorDepth = floorDepths[p.id]
       } else if ((manualDepths[p.id] ?? '') !== '') {
         layer.depth = manualDepths[p.id]
       }
@@ -1196,10 +1196,10 @@ export default function App() {
             coreBoxBits={getCoreBoxBits(tooling.bits)}
             manualDepths={manualDepths}
             initialOffsets={initialOffsets}
-            maxDepths={maxDepths}
-            onMaxDepth={(id, value) => {
-              setMaxDepths(prev => ({ ...prev, [id]: value }))
-              saveDepths(fileName, { maxDepths: { [id]: value } })
+            floorDepths={floorDepths}
+            onFloorDepth={(id, value) => {
+              setFloorDepths(prev => ({ ...prev, [id]: value }))
+              saveDepths(fileName, { floorDepths: { [id]: value } })
             }}
             onInitialOffset={(id, value) => {
               setInitialOffsets(prev => ({ ...prev, [id]: value }))

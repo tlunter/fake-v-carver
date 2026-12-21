@@ -21,9 +21,9 @@ export interface RingPathInput {
   bitRadiusPx: number
   /** Depth added to every pass, in the current unit */
   depthOffset: number
-  /** Deepest the carve may go, in the current unit. The passes are spaced to end exactly here, and the area inside
+  /** Depth of the flat floor, in the current unit. The passes are spaced to end exactly here, and the area inside
    *  the last one is cleared flat at this depth. Null or 0 carves all the way in. */
-  maxDepth?: number | null
+  floorDepth?: number | null
 }
 
 export interface RingRequest {
@@ -59,12 +59,12 @@ export function computeRings(req: RingRequest): RingResult {
   for (const p of req.paths) {
     const pathR = radii[p.id]
     if (pathR <= 0) continue
-    // With a max depth the cone only has to travel as far in as it takes to get that deep
+    // With a floor depth the cone only has to travel as far in as it takes to get that deep
     let reachPx = pathR
     let passes = req.passes
     let limited = false
-    if (p.maxDepth && p.maxDepth > 0) {
-      const runPx = (p.maxDepth - p.depthOffset) * req.pxPerUnit * Math.tan(p.halfAngleRad)
+    if (p.floorDepth && p.floorDepth > 0) {
+      const runPx = (p.floorDepth - p.depthOffset) * req.pxPerUnit * Math.tan(p.halfAngleRad)
       if (runPx <= 0) continue
       if (runPx < pathR) {
         limited = true
@@ -83,7 +83,7 @@ export function computeRings(req: RingRequest): RingResult {
       last = curveDs.map(d => ({ d, passInfo, sourceId: p.id }))
       rings.push(...last)
     }
-    // Stopped at the max depth: the area inside the last pass is cleared flat at that depth
+    // Stopped at the floor depth: the area inside the last pass is cleared flat at that depth
     if (limited && last.length > 0 && last[0].passInfo.passNumber === table.length) {
       for (const r of last) rings.push({ ...r, pocket: true })
     }

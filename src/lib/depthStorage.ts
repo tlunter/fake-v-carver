@@ -9,8 +9,8 @@ import type { Unit } from './vcarve'
 export interface StoredDepths {
   depths: Record<string, string>
   offsets: Record<string, string>
-  /** V-carved layers with a max depth: the carve stops there and the middle is cleared flat */
-  maxDepths: Record<string, string>
+  /** V-carved layers with a floor depth: the carve stops there and the middle is cleared flat */
+  floorDepths: Record<string, string>
   /** Selected path ids, or null if no selection has been stored yet */
   selection: string[] | null
   /** Project default V-bit id */
@@ -40,7 +40,7 @@ export interface StoredDepths {
 export const EMPTY_STORED: StoredDepths = {
   depths: {},
   offsets: {},
-  maxDepths: {},
+  floorDepths: {},
   selection: null,
   defaultVBitId: null,
   vbitOverrides: {},
@@ -65,7 +65,7 @@ export function normalizeStored(parsed: Record<string, unknown>): StoredDepths {
   return {
     depths: rec(parsed.depths),
     offsets: rec(parsed.offsets),
-    maxDepths: rec(parsed.maxDepths),
+    floorDepths: rec(parsed.floorDepths),
     selection: Array.isArray(parsed.selection) ? (parsed.selection as string[]) : null,
     defaultVBitId: typeof parsed.defaultVBitId === 'string' ? parsed.defaultVBitId : null,
     vbitOverrides: rec(parsed.vbitOverrides),
@@ -100,7 +100,7 @@ export function saveDepths(fileName: string, update: Partial<StoredDepths>): voi
   const next: StoredDepths = {
     depths: { ...stored.depths, ...update.depths },
     offsets: { ...stored.offsets, ...update.offsets },
-    maxDepths: { ...stored.maxDepths, ...update.maxDepths },
+    floorDepths: { ...stored.floorDepths, ...update.floorDepths },
     selection: update.selection !== undefined ? update.selection : stored.selection,
     defaultVBitId: update.defaultVBitId !== undefined ? update.defaultVBitId : stored.defaultVBitId,
     vbitOverrides: { ...stored.vbitOverrides, ...update.vbitOverrides },

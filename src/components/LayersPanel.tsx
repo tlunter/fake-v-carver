@@ -25,8 +25,8 @@ interface LayersPanelProps {
   onManualDepth: (id: string, value: string) => void
   initialOffsets: Record<string, string>
   onInitialOffset: (id: string, value: string) => void
-  maxDepths: Record<string, string>
-  onMaxDepth: (id: string, value: string) => void
+  floorDepths: Record<string, string>
+  onFloorDepth: (id: string, value: string) => void
   onHoverPath: (id: string | null) => void
   onFocusPath: (id: string | null) => void
 }
@@ -80,7 +80,7 @@ function CutModeControl({
                     ? 'A V-bit groove along the line, to the depth you enter'
                     : 'Cut with straight walls to the depth you enter'
                   : m === 'vcarve'
-                    ? 'Fill the shape with chamfered V-bit passes; set a max depth to stop short and clear the middle flat'
+                    ? 'Fill the shape with chamfered V-bit passes; set a floor depth to stop short and clear the middle flat'
                     : 'Round the pocket edge with a core box bit, with a flat floor inside'
             }
             className={[
@@ -287,8 +287,8 @@ export function LayersPanel({
   onManualDepth,
   initialOffsets,
   onInitialOffset,
-  maxDepths,
-  onMaxDepth,
+  floorDepths,
+  onFloorDepth,
   onHoverPath,
   onFocusPath,
 }: LayersPanelProps) {
@@ -469,25 +469,25 @@ export function LayersPanel({
 
                           {vcarved && (
                             <div className="mt-1 flex items-center gap-2 pl-1 text-[11px]">
-                              <span className={(maxDepths[p.id] ?? '') !== '' ? 'text-blue-300' : 'text-neutral-500'} title="Stop the V-carve at this depth and clear the middle flat. Leave blank to carve all the way in.">
-                                Max depth
+                              <span className={(floorDepths[p.id] ?? '') !== '' ? 'text-blue-300' : 'text-neutral-500'} title="Stop the V-carve at this depth and clear the middle flat. Leave blank to carve all the way in.">
+                                Floor depth
                               </span>
                               <div
                                 className={[
                                   'ml-auto flex items-center rounded border bg-neutral-950 transition-colors focus-within:border-blue-500',
-                                  (maxDepths[p.id] ?? '') !== '' ? 'border-neutral-500' : 'border-neutral-700',
+                                  (floorDepths[p.id] ?? '') !== '' ? 'border-neutral-500' : 'border-neutral-700',
                                 ].join(' ')}
                               >
                                 <input
                                   type="number"
                                   min="0"
                                   step="any"
-                                  value={maxDepths[p.id] ?? ''}
-                                  onChange={e => onMaxDepth(p.id, e.target.value)}
+                                  value={floorDepths[p.id] ?? ''}
+                                  onChange={e => onFloorDepth(p.id, e.target.value)}
                                   onFocus={() => onFocusPath(p.id)}
                                   onBlur={() => onFocusPath(null)}
                                   placeholder="none"
-                                  aria-label={`Max depth for ${p.id}`}
+                                  aria-label={`Floor depth for ${p.id}`}
                                   className="no-spin w-16 bg-transparent px-2 py-0.5 text-right font-mono text-neutral-100 placeholder:text-neutral-600 focus:outline-none"
                                 />
                                 <span className="pr-2 text-neutral-500">{unit}</span>

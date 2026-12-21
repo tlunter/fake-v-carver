@@ -22,7 +22,7 @@ export function limitRings(
       anyDropped = true
       continue
     }
-    // A pocket already made for a max depth stands in for the one made here
+    // A pocket already made for a floor depth stands in for the one made here
     if (ring.pocket) {
       hasPocket.add(ring.sourceId)
       continue

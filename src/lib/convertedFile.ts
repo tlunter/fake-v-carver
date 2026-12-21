@@ -26,8 +26,8 @@ export interface ExportLayerConfig {
   depth?: string
   /** Depth offset in the config's unit (v-carved layers) */
   offset?: string
-  /** Max depth in the config's unit (v-carved layers): the carve stops there and the middle is cleared flat */
-  maxDepth?: string
+  /** Floor depth in the config's unit (v-carved layers): the carve stops there and the middle is cleared flat */
+  floorDepth?: string
   vbit?: BitSpec
   flat?: BitSpec
   /** A pocket with a rounded edge: `flat` is then its core box bit */
