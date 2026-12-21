@@ -6,10 +6,10 @@ import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js'
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
 import type { HeightfieldResult } from '../lib/heightfield'
 import type { MeshData } from '../lib/heightfieldMesh'
-import { geometryFromMeshData } from '../lib/heightfieldGeometry'
+import { drawCallCount, geometryFromMeshData } from '../lib/heightfieldGeometry'
 import type { Unit } from '../lib/vcarve'
 import type { Opaque } from '../lib/opaque'
-import { downloadBlob } from '../lib/download'
+import { chooseSaveTarget } from '../lib/download'
 import { Checkbox } from './Checkbox'
 
 export interface Viewer3DData {
@@ -80,15 +80,16 @@ interface SceneRefs {
   camera: THREE.PerspectiveCamera
   controls: OrbitControls
   mesh: THREE.Mesh | null
+  material: THREE.MeshStandardMaterial | null
   shadow: THREE.Mesh
   highlightGroup: THREE.Group
   lineMaterial: LineMaterial
   grain: { half: { value: THREE.Vector2 } }
-  setView: (preset: ViewPreset, width: number, height: number) => void
+  setView: (preset: ViewPreset, width: number, height: number, thickness: number) => void
   /** Request a redraw; the scene only renders when something changed */
   invalidate: () => void
   framedFor: string
-  dims: { width: number; height: number }
+  dims: { width: number; height: number; thickness: number }
 }
 
 /**
@@ -169,6 +170,7 @@ export function Viewer3D({
   const highlight = highlightBox?.value ?? null
   const hasWaste = !!data?.result.part
   const [contextLost, setContextLost] = useState(false)
+  const [noWebGl, setNoWebGl] = useState(false)
   const [tip, setTip] = useState<{ x: number; y: number; result: ProbeResult } | null>(null)
   // Latest callbacks/data for the long-lived pointer handler below
   const probeRef = useRef({ onProbe, onProbeHover, data })
@@ -178,7 +180,14 @@ export function Viewer3D({
     const host = hostRef.current
     if (!host) return
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true })
+    // Browsers without WebGL (or with it switched off) throw here; show a message instead of blanking the app
+    let renderer: THREE.WebGLRenderer
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true })
+    } catch {
+      setNoWebGl(true)
+      return
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     host.appendChild(renderer.domElement)
 
@@ -218,26 +227,30 @@ export function Viewer3D({
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
 
-    const setView = (preset: ViewPreset, width: number, height: number) => {
-      // Distance that fits the stock in view for the current aspect ratio
+    const setView = (preset: ViewPreset, width: number, height: number, thickness: number) => {
+      // Distance that fits the stock in view for the current aspect ratio. Seen at an angle the front face
+      // takes up screen height too, which matters when the stock is thick compared with its size.
       const vFov = (camera.fov * Math.PI) / 180
       const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect)
-      const fit = Math.max(height / 2 / Math.tan(vFov / 2), width / 2 / Math.tan(hFov / 2)) * 1.15
-      if (preset === 'top') camera.position.set(0, fit, 0.001)
-      else camera.position.set(0, fit * 0.78, fit * 0.62)
-      controls.target.set(0, 0, 0)
+      const seenHeight = preset === 'top' ? height : height + thickness
+      const fit = Math.max(seenHeight / 2 / Math.tan(vFov / 2), width / 2 / Math.tan(hFov / 2)) * 1.15
+      // Aim at the middle of the block, not its bottom face
+      const targetY = thickness / 2
+      if (preset === 'top') camera.position.set(0, targetY + fit, 0.001)
+      else camera.position.set(0, targetY + fit * 0.78, fit * 0.62)
+      controls.target.set(0, targetY, 0)
       controls.update()
     }
 
     const refs: SceneRefs = {
-      renderer, scene, camera, controls, mesh: null, shadow, highlightGroup, lineMaterial, grain,
-      setView, invalidate: () => {}, framedFor: '', dims: { width: 1, height: 1 },
+      renderer, scene, camera, controls, mesh: null, material: null, shadow, highlightGroup, lineMaterial, grain,
+      setView, invalidate: () => {}, framedFor: '', dims: { width: 1, height: 1, thickness: 1 },
     }
     sceneRef.current = refs
 
     // If the grain shader fails to compile, fall back to plain vertex colors so the model still renders
     renderer.debug.onShaderError = () => {
-      const m = refs.mesh?.material as THREE.MeshStandardMaterial | undefined
+      const m = refs.material
       if (!m) return
       m.onBeforeCompile = () => {}
       m.customProgramCacheKey = () => 'stock-plain'
@@ -275,7 +288,7 @@ export function Viewer3D({
     }
     loop()
 
-    const onDouble = () => setView('angled', refs.dims.width, refs.dims.height)
+    const onDouble = () => setView('angled', refs.dims.width, refs.dims.height, refs.dims.thickness)
     renderer.domElement.addEventListener('dblclick', onDouble)
 
     // The GPU can drop the context under memory pressure; let it restore instead of leaving a dead canvas
@@ -339,7 +352,7 @@ export function Viewer3D({
       if (idleTimer) clearTimeout(idleTimer)
       controls.dispose()
       refs.mesh?.geometry.dispose()
-      ;(refs.mesh?.material as THREE.Material | undefined)?.dispose()
+      ;refs.material?.dispose()
       lineMaterial.dispose()
       shadow.geometry.dispose()
       ;(shadow.material as THREE.MeshBasicMaterial).map?.dispose()
@@ -359,21 +372,21 @@ export function Viewer3D({
       refs.mesh.geometry.dispose()
     }
     const geometry = geometryFromMeshData(data.mesh, data.width, data.height, data.thickness)
-    const material = refs.mesh
-      ? (refs.mesh.material as THREE.MeshStandardMaterial)
-      : makeStockMaterial(refs.grain)
+    const material = refs.material ?? makeStockMaterial(refs.grain)
+    refs.material = material
     refs.grain.half.value.set(data.width / 2, data.height / 2)
-    refs.mesh = new THREE.Mesh(geometry, material)
+    const calls = drawCallCount(data.mesh)
+    refs.mesh = new THREE.Mesh(geometry, calls > 1 ? Array<THREE.Material>(calls).fill(material) : material)
     refs.scene.add(refs.mesh)
 
-    refs.dims = { width: data.width, height: data.height }
+    refs.dims = { width: data.width, height: data.height, thickness: data.thickness }
     refs.shadow.scale.set(data.width * 1.25, data.height * 1.25, 1)
 
     // Re-frame the camera only when the stock size changes, so edits don't reset the view
     const key = `${data.width.toFixed(3)}x${data.height.toFixed(3)}`
     if (refs.framedFor !== key) {
       refs.framedFor = key
-      refs.setView('angled', data.width, data.height)
+      refs.setView('angled', data.width, data.height, data.thickness)
     }
     refs.invalidate()
   }, [data])
@@ -411,15 +424,18 @@ export function Viewer3D({
   }, [highlight, data])
 
   // Snapshot of the current view (without the hover outline), downloaded as a PNG
-  const exportPng = () => {
+  const exportPng = async () => {
+    if (!sceneRef.current) return // no renderer (e.g. WebGL unavailable): nothing to capture
+    // Pick the file first, while the click still counts as a user gesture
+    const target = await chooseSaveTarget(`${fileBase}-3d.png`, 'png')
     const refs = sceneRef.current
-    if (!refs) return
+    if (!target || !refs) return
     const wasVisible = refs.highlightGroup.visible
     refs.highlightGroup.visible = false
     // Render and read back in the same task so the drawing buffer is still valid
     refs.renderer.render(refs.scene, refs.camera)
     refs.renderer.domElement.toBlob(blob => {
-      if (blob) downloadBlob(blob, `${fileBase}-3d.png`)
+      if (blob) void target.write(blob)
     }, 'image/png')
     refs.highlightGroup.visible = wasVisible
     refs.invalidate()
@@ -458,10 +474,10 @@ export function Viewer3D({
 
       <div className="absolute top-3 right-3 flex flex-col items-end gap-2">
         <div className="flex rounded-md overflow-hidden border border-neutral-700 bg-neutral-900/85 divide-x divide-neutral-700">
-          <button className={presetBtn} onClick={() => data && sceneRef.current?.setView('angled', data.width, data.height)}>
+          <button className={presetBtn} onClick={() => data && sceneRef.current?.setView('angled', data.width, data.height, data.thickness)}>
             Angled
           </button>
-          <button className={presetBtn} onClick={() => data && sceneRef.current?.setView('top', data.width, data.height)}>
+          <button className={presetBtn} onClick={() => data && sceneRef.current?.setView('top', data.width, data.height, data.thickness)}>
             Top
           </button>
         </div>
@@ -531,6 +547,15 @@ export function Viewer3D({
           Hide waste
         </label>
       </div>
+
+      {noWebGl && (
+        <div className="absolute inset-0 flex items-center justify-center p-6">
+          <p className="max-w-sm rounded-lg border border-red-500/40 bg-neutral-950/90 px-4 py-3 text-sm text-red-300">
+            The 3D view needs WebGL, and this browser couldn't start it. Check that hardware acceleration is turned on,
+            then reload.
+          </p>
+        </div>
+      )}
 
       {contextLost && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
