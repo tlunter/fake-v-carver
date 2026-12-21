@@ -9,6 +9,8 @@ import type { Unit } from './vcarve'
 export interface StoredDepths {
   depths: Record<string, string>
   offsets: Record<string, string>
+  /** V-carved layers with a max depth: the carve stops there and the middle is cleared flat */
+  maxDepths: Record<string, string>
   /** Selected path ids, or null if no selection has been stored yet */
   selection: string[] | null
   /** Project default V-bit id */
@@ -21,8 +23,6 @@ export interface StoredDepths {
   flatBitOverrides: Record<string, string>
   /** Layers whose Shaper cut type was changed from what the SVG's colors say */
   cutTypes: Record<string, string>
-  /** Pocket layers with a chamfered edge ('1', or '' to clear) */
-  chamfers: Record<string, string>
   /** Display unit and SVG resolution for this file (null = never set) */
   unit: Unit | null
   dpi: number | null
@@ -40,13 +40,13 @@ export interface StoredDepths {
 export const EMPTY_STORED: StoredDepths = {
   depths: {},
   offsets: {},
+  maxDepths: {},
   selection: null,
   defaultVBitId: null,
   vbitOverrides: {},
   passes: null,
   flatBitOverrides: {},
   cutTypes: {},
-  chamfers: {},
   unit: null,
   dpi: null,
   hideWaste: null,
@@ -65,13 +65,13 @@ export function normalizeStored(parsed: Record<string, unknown>): StoredDepths {
   return {
     depths: rec(parsed.depths),
     offsets: rec(parsed.offsets),
+    maxDepths: rec(parsed.maxDepths),
     selection: Array.isArray(parsed.selection) ? (parsed.selection as string[]) : null,
     defaultVBitId: typeof parsed.defaultVBitId === 'string' ? parsed.defaultVBitId : null,
     vbitOverrides: rec(parsed.vbitOverrides),
     passes: typeof parsed.passes === 'number' && parsed.passes >= 1 ? parsed.passes : null,
     flatBitOverrides: rec(parsed.flatBitOverrides),
     cutTypes: rec(parsed.cutTypes),
-    chamfers: rec(parsed.chamfers),
     unit: parsed.unit === 'in' || parsed.unit === 'mm' ? parsed.unit : null,
     dpi: typeof parsed.dpi === 'number' && parsed.dpi > 0 ? parsed.dpi : null,
     hideWaste: typeof parsed.hideWaste === 'boolean' ? parsed.hideWaste : null,
@@ -100,13 +100,13 @@ export function saveDepths(fileName: string, update: Partial<StoredDepths>): voi
   const next: StoredDepths = {
     depths: { ...stored.depths, ...update.depths },
     offsets: { ...stored.offsets, ...update.offsets },
+    maxDepths: { ...stored.maxDepths, ...update.maxDepths },
     selection: update.selection !== undefined ? update.selection : stored.selection,
     defaultVBitId: update.defaultVBitId !== undefined ? update.defaultVBitId : stored.defaultVBitId,
     vbitOverrides: { ...stored.vbitOverrides, ...update.vbitOverrides },
     passes: update.passes !== undefined ? update.passes : stored.passes,
     flatBitOverrides: { ...stored.flatBitOverrides, ...update.flatBitOverrides },
     cutTypes: update.cutTypes ? { ...stored.cutTypes, ...update.cutTypes } : stored.cutTypes,
-    chamfers: update.chamfers ? { ...stored.chamfers, ...update.chamfers } : stored.chamfers,
     unit: update.unit !== undefined ? update.unit : stored.unit,
     dpi: update.dpi !== undefined ? update.dpi : stored.dpi,
     hideWaste: update.hideWaste !== undefined ? update.hideWaste : stored.hideWaste,

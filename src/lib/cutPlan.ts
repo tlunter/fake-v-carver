@@ -60,13 +60,13 @@ export async function buildCutPlan(inputs: CutPlanInputs): Promise<BuiltPlan> {
 
   // V-carve rings (already limited to the stock and bit depth), grouped per source layer and pass.
   // Pocket rings clear the area left inside the last ring.
-  const groups = new Map<string, { sourceId: string; depth: number; pocket: boolean; core: boolean; chamfer: boolean; contours: Float64Array[] }>()
+  const groups = new Map<string, { sourceId: string; depth: number; pocket: boolean; core: boolean; contours: Float64Array[] }>()
   for (const ring of rings) {
-    const key = `${ring.sourceId}#${ring.passInfo.passNumber}#${ring.pocket ? 'p' : ring.coreBox ? 'c' : ring.chamfer ? 'h' : 'v'}`
+    const key = `${ring.sourceId}#${ring.passInfo.passNumber}#${ring.pocket ? 'p' : ring.coreBox ? 'c' : 'v'}`
     let g = groups.get(key)
     if (!g) {
       const depthIn = unit === 'mm' ? ring.passInfo.depth / 25.4 : ring.passInfo.depth
-      g = { sourceId: ring.sourceId, depth: Math.min(depthIn, thickness), pocket: !!ring.pocket, core: !!ring.coreBox, chamfer: !!ring.chamfer, contours: [] }
+      g = { sourceId: ring.sourceId, depth: Math.min(depthIn, thickness), pocket: !!ring.pocket, core: !!ring.coreBox, contours: [] }
       groups.set(key, g)
     }
     g.contours.push(parseRingD(ring.d, pxPerInch))
@@ -77,21 +77,6 @@ export async function buildCutPlan(inputs: CutPlanInputs): Promise<BuiltPlan> {
       const status = statuses.get(g.sourceId)
       if (status?.state !== 'corebox') continue
       ops.push({ kind: 'coregroove', depth: g.depth, radius: status.bit.diameter / 2, contours: g.contours, closed: true, sourceId: g.sourceId })
-      continue
-    }
-    if (g.chamfer) {
-      // One V-bit pass along the inset outline cuts the whole chamfer
-      const status = statuses.get(g.sourceId)
-      if (status?.state !== 'chamfer') continue
-      ops.push({
-        kind: 'vgroove',
-        depth: g.depth,
-        radius: status.bit.diameter / 2,
-        halfAngleRad: (status.bit.angle / 2) * (Math.PI / 180),
-        contours: g.contours,
-        closed: true,
-        sourceId: g.sourceId,
-      })
       continue
     }
     const vbit = inputs.vbitFor(g.sourceId)
@@ -114,7 +99,7 @@ export async function buildCutPlan(inputs: CutPlanInputs): Promise<BuiltPlan> {
   for (const p of paths) {
     if (!SELECTABLE_CUT_TYPES.has(p.cutType)) continue
     const status = statuses.get(p.id)
-    if (!status || status.state === 'vcarved' || status.state === 'corebox' || status.state === 'chamfer') continue
+    if (!status || status.state === 'vcarved' || status.state === 'corebox') continue
     if (status.state !== 'ok') {
       skippedIds.add(p.id)
       continue

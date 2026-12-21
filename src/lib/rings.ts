@@ -21,6 +21,9 @@ export interface RingPathInput {
   bitRadiusPx: number
   /** Depth added to every pass, in the current unit */
   depthOffset: number
+  /** Deepest the carve may go, in the current unit. The passes are spaced to end exactly here, and the area inside
+   *  the last one is cleared flat at this depth. Null or 0 carves all the way in. */
+  maxDepth?: number | null
 }
 
 export interface RingRequest {
@@ -56,13 +59,33 @@ export function computeRings(req: RingRequest): RingResult {
   for (const p of req.paths) {
     const pathR = radii[p.id]
     if (pathR <= 0) continue
-    // Each path's step = min(pathR / passes, its V-bit's radius)
-    const table = computePassTable(pathR, req.passes, p.halfAngleRad, req.pxPerUnit, req.unit, p.bitRadiusPx, p.depthOffset)
+    // With a max depth the cone only has to travel as far in as it takes to get that deep
+    let reachPx = pathR
+    let passes = req.passes
+    let limited = false
+    if (p.maxDepth && p.maxDepth > 0) {
+      const runPx = (p.maxDepth - p.depthOffset) * req.pxPerUnit * Math.tan(p.halfAngleRad)
+      if (runPx <= 0) continue
+      if (runPx < pathR) {
+        limited = true
+        reachPx = runPx
+        // Keep each step within the bit's radius, adding passes if the setting isn't enough
+        passes = Math.max(req.passes, Math.ceil(runPx / p.bitRadiusPx - 1e-9))
+      }
+    }
+    // Each path's step = min(reach / passes, its V-bit's radius)
+    const table = computePassTable(reachPx, passes, p.halfAngleRad, req.pxPerUnit, req.unit, p.bitRadiusPx, p.depthOffset)
+    let last: GeneratedRing[] = []
     for (const passInfo of table) {
       const curveDs = offsetContoursToCurves(p.contours, passInfo.insetPx)
       // An empty result means the offset collapsed: no more passes fit for this path
       if (curveDs.length === 0) break
-      for (const d of curveDs) rings.push({ d, passInfo, sourceId: p.id })
+      last = curveDs.map(d => ({ d, passInfo, sourceId: p.id }))
+      rings.push(...last)
+    }
+    // Stopped at the max depth: the area inside the last pass is cleared flat at that depth
+    if (limited && last.length > 0 && last[0].passInfo.passNumber === table.length) {
+      for (const r of last) rings.push({ ...r, pocket: true })
     }
   }
   return { rings, radii, maxR, displayTable }

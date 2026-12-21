@@ -15,10 +15,16 @@ export function limitRings(
   const toInches = (r: GeneratedRing) => (unit === 'mm' ? r.passInfo.depth / 25.4 : r.passInfo.depth)
 
   const deepestKept = new Map<string, number>()
+  const hasPocket = new Set<string>()
   let anyDropped = false
   for (const ring of rings) {
     if (toInches(ring) > limitInches(ring.sourceId) + EPS) {
       anyDropped = true
+      continue
+    }
+    // A pocket already made for a max depth stands in for the one made here
+    if (ring.pocket) {
+      hasPocket.add(ring.sourceId)
       continue
     }
     const n = ring.passInfo.passNumber
@@ -31,7 +37,7 @@ export function limitRings(
   for (const ring of rings) {
     if (toInches(ring) > limitInches(ring.sourceId) + EPS) continue
     out.push(ring)
-    if (ring.passInfo.passNumber === deepestKept.get(ring.sourceId)) pockets.push({ ...ring, pocket: true })
+    if (!ring.pocket && !hasPocket.has(ring.sourceId) && ring.passInfo.passNumber === deepestKept.get(ring.sourceId)) pockets.push({ ...ring, pocket: true })
   }
   return [...out, ...pockets]
 }

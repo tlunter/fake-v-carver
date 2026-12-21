@@ -24,8 +24,6 @@ export interface GeneratedRing {
   pocket?: boolean
   /** The online pass of a core box bit along a pocket's inset outline, which cuts its rounded edge */
   coreBox?: boolean
-  /** The online pass of a V-bit along a pocket's inset outline, which cuts its chamfered edge */
-  chamfer?: boolean
 }
 
 const INDENT = '  ' // two spaces per level

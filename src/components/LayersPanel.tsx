@@ -11,8 +11,6 @@ interface LayersPanelProps {
   selectedIds: Set<string>
   onSetSelection: (ids: Set<string>) => void
   onCutType: (id: string, type: string) => void
-  chamfers: Record<string, string>
-  onChamfer: (id: string, on: boolean) => void
   unit: Unit
   cutStatuses: Map<string, CutStatus>
   vbits: VBit[]
@@ -27,6 +25,8 @@ interface LayersPanelProps {
   onManualDepth: (id: string, value: string) => void
   initialOffsets: Record<string, string>
   onInitialOffset: (id: string, value: string) => void
+  maxDepths: Record<string, string>
+  onMaxDepth: (id: string, value: string) => void
   onHoverPath: (id: string | null) => void
   onFocusPath: (id: string | null) => void
 }
@@ -41,9 +41,9 @@ const CUT_TYPE_META: Record<string, { label: string; color: string }> = {
   unknown: { label: 'Other', color: '#737373' },
 }
 
-type CutMode = 'drawn' | 'vcarve' | 'chamfer' | 'rounded'
+type CutMode = 'drawn' | 'vcarve' | 'rounded'
 
-const MODE_LABEL: Record<CutMode, string> = { drawn: 'Straight', vcarve: 'V-carve', chamfer: 'Chamfer', rounded: 'Rounded' }
+const MODE_LABEL: Record<CutMode, string> = { drawn: 'Straight', vcarve: 'V-carve', rounded: 'Rounded' }
 
 /** How a layer is cut: as drawn, V-carved into rings, or with a core box bit rounding the pocket edge. */
 function CutModeControl({
@@ -80,17 +80,15 @@ function CutModeControl({
                     ? 'A V-bit groove along the line, to the depth you enter'
                     : 'Cut with straight walls to the depth you enter'
                   : m === 'vcarve'
-                    ? 'Fill the shape with chamfered V-bit passes'
-                    : m === 'chamfer'
-                      ? 'Chamfer the pocket edge with the V-bit down to the depth you enter, with a flat floor inside'
-                      : 'Round the pocket edge with a core box bit, with a flat floor inside'
+                    ? 'Fill the shape with chamfered V-bit passes; set a max depth to stop short and clear the middle flat'
+                    : 'Round the pocket edge with a core box bit, with a flat floor inside'
             }
             className={[
-              'flex-1 px-1 py-0.5 transition-colors',
+              'flex-1 px-2 py-0.5 transition-colors',
               mode === m
                 ? m === 'vcarve'
                   ? 'bg-blue-500/25 text-blue-200'
-                  : m === 'rounded' || m === 'chamfer'
+                  : m === 'rounded'
                     ? 'bg-amber-500/25 text-amber-200'
                     : 'bg-neutral-700 text-neutral-100'
                 : 'bg-neutral-950 text-neutral-400 hover:text-neutral-200',
@@ -250,13 +248,6 @@ function StatusLine({ status, unit, showBit }: { status: CutStatus | undefined; 
           {status.clamped && <span className="text-amber-400"> · clamped to thickness</span>}
         </span>
       )
-    case 'chamfer':
-      return (
-        <span className="text-neutral-500">
-          Chamfered edge{showBit ? ` · ${fmtBit(status.bit, unit)}` : ''}
-          {status.clamped && <span className="text-amber-400"> · clamped to thickness</span>}
-        </span>
-      )
     case 'ok':
       return (
         <span className="text-neutral-500">
@@ -282,8 +273,6 @@ export function LayersPanel({
   selectedIds,
   onSetSelection,
   onCutType,
-  chamfers,
-  onChamfer,
   unit,
   cutStatuses,
   vbits,
@@ -298,6 +287,8 @@ export function LayersPanel({
   onManualDepth,
   initialOffsets,
   onInitialOffset,
+  maxDepths,
+  onMaxDepth,
   onHoverPath,
   onFocusPath,
 }: LayersPanelProps) {
@@ -383,10 +374,9 @@ export function LayersPanel({
                       const isSelected = selectedIds.has(p.id)
                       const vcarved = p.isClosed && isSelected
                       const roundedBit = p.cutType === 'pocket' && p.isClosed ? coreBoxBits.find(b => b.id === flatBitOverrides[p.id]) : undefined
-                      const chamfered = p.cutType === 'pocket' && p.isClosed && !!chamfers[p.id] && !vcarved
-                      const rounded = !vcarved && !chamfered && !!roundedBit
-                      const mode: CutMode = vcarved ? 'vcarve' : chamfered ? 'chamfer' : rounded ? 'rounded' : 'drawn'
-                      const modeOptions: CutMode[] = p.cutType === 'pocket' ? ['drawn', 'vcarve', 'chamfer', 'rounded'] : VCARVABLE_CUT_TYPES.has(p.cutType) ? ['drawn', 'vcarve'] : ['drawn']
+                      const rounded = !vcarved && !!roundedBit
+                      const mode: CutMode = vcarved ? 'vcarve' : rounded ? 'rounded' : 'drawn'
+                      const modeOptions: CutMode[] = p.cutType === 'pocket' ? ['drawn', 'vcarve', 'rounded'] : VCARVABLE_CUT_TYPES.has(p.cutType) ? ['drawn', 'vcarve'] : ['drawn']
                       const drawnLabel = p.cutType === 'pocket' || p.cutType === 'exterior' || p.cutType === 'interior' ? 'Straight' : 'Line'
                       const setMode = (next: CutMode) => {
                         if (next === mode) return
@@ -394,8 +384,6 @@ export function LayersPanel({
                         if (next === 'vcarve') sel.add(p.id)
                         else sel.delete(p.id)
                         onSetSelection(sel)
-                        if (next === 'chamfer') onChamfer(p.id, true)
-                        else if (chamfered) onChamfer(p.id, false)
                         if (next === 'rounded') onFlatBitOverride(p.id, flatBitOverrides[p.id] && coreBoxBits.some(b => b.id === flatBitOverrides[p.id]) ? flatBitOverrides[p.id] : coreBoxBits[0].id)
                         else if (coreBoxBits.some(b => b.id === flatBitOverrides[p.id])) onFlatBitOverride(p.id, '')
                       }
@@ -454,8 +442,8 @@ export function LayersPanel({
                           )}
 
                           <div className="mt-1.5 flex items-center gap-2 pl-1 text-[11px]">
-                            <span className={vcarved ? 'text-blue-300' : rounded || chamfered ? 'text-amber-300' : 'text-neutral-500'}>
-                              {vcarved ? 'Depth offset' : chamfered ? 'Max depth' : rounded ? 'Floor depth' : 'Cut depth'}
+                            <span className={vcarved ? 'text-blue-300' : rounded ? 'text-amber-300' : 'text-neutral-500'}>
+                              {vcarved ? 'Depth offset' : rounded ? 'Floor depth' : 'Cut depth'}
                             </span>
                             <div
                               className={[
@@ -479,6 +467,34 @@ export function LayersPanel({
                             </div>
                           </div>
 
+                          {vcarved && (
+                            <div className="mt-1 flex items-center gap-2 pl-1 text-[11px]">
+                              <span className={(maxDepths[p.id] ?? '') !== '' ? 'text-blue-300' : 'text-neutral-500'} title="Stop the V-carve at this depth and clear the middle flat. Leave blank to carve all the way in.">
+                                Max depth
+                              </span>
+                              <div
+                                className={[
+                                  'ml-auto flex items-center rounded border bg-neutral-950 transition-colors focus-within:border-blue-500',
+                                  (maxDepths[p.id] ?? '') !== '' ? 'border-neutral-500' : 'border-neutral-700',
+                                ].join(' ')}
+                              >
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  value={maxDepths[p.id] ?? ''}
+                                  onChange={e => onMaxDepth(p.id, e.target.value)}
+                                  onFocus={() => onFocusPath(p.id)}
+                                  onBlur={() => onFocusPath(null)}
+                                  placeholder="none"
+                                  aria-label={`Max depth for ${p.id}`}
+                                  className="no-spin w-16 bg-transparent px-2 py-0.5 text-right font-mono text-neutral-100 placeholder:text-neutral-600 focus:outline-none"
+                                />
+                                <span className="pr-2 text-neutral-500">{unit}</span>
+                              </div>
+                            </div>
+                          )}
+
                           <div className="mt-1 flex flex-wrap items-start gap-x-2 gap-y-1 pl-1 text-[11px]">
                             <div className="flex-none whitespace-nowrap">
                               <StatusLine
@@ -487,7 +503,7 @@ export function LayersPanel({
                                 showBit={!usesVBit(p, isSelected) && !p.isClosed}
                               />
                             </div>
-                            {(usesVBit(p, isSelected) || chamfered) && (
+                            {usesVBit(p, isSelected) && (
                               <select
                                 value={vbitOverrides[p.id] && vbits.some(b => b.id === vbitOverrides[p.id]) ? vbitOverrides[p.id] : ''}
                                 onChange={e => onVBitOverride(p.id, e.target.value)}
