@@ -1,32 +1,30 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CutType, SvgPathInfo } from '../lib/svgParser'
-import { SELECTABLE_CUT_TYPES, VCARVABLE_CUT_TYPES } from '../lib/svgParser'
-import { CHANGEABLE_CUT_TYPES, CUT_TYPE_LABEL } from '../lib/cutTypes'
+import { SELECTABLE_CUT_TYPES } from '../lib/svgParser'
 import type { CoreBoxBit, CutStatus, FlatBit, VBit } from '../lib/bits'
 import { fmtBit, fmtDepthNumber, fmtLength, fmtVBitOption, usesVBit } from '../lib/bits'
+import { CHANGEABLE_CUT_TYPES, CUT_TYPE_LABEL } from '../lib/cutTypes'
+import { allowedStyles } from '../lib/layerSettings'
+import type { LayerMap, LayerSettings, LayerStyle } from '../lib/layerSettings'
 import type { Unit } from '../lib/vcarve'
 
 interface LayersPanelProps {
+  /** Layers with their cut types already applied */
   paths: SvgPathInfo[]
-  selectedIds: Set<string>
-  onSetSelection: (ids: Set<string>) => void
-  onCutType: (id: string, type: string) => void
-  unit: Unit
+  layers: LayerMap
+  /** The style each layer is cut with */
+  styles: Map<string, LayerStyle>
   cutStatuses: Map<string, CutStatus>
+  /** Why a layer meant to be cut produces nothing */
+  warnings: Map<string, string>
+  unit: Unit
   vbits: VBit[]
   defaultVBit: VBit
-  vbitOverrides: Record<string, string>
-  onVBitOverride: (id: string, bitId: string) => void
   flatBits: FlatBit[]
   coreBoxBits: CoreBoxBit[]
-  flatBitOverrides: Record<string, string>
-  onFlatBitOverride: (id: string, bitId: string) => void
-  manualDepths: Record<string, string>
-  onManualDepth: (id: string, value: string) => void
-  initialOffsets: Record<string, string>
-  onInitialOffset: (id: string, value: string) => void
-  floorDepths: Record<string, string>
-  onFloorDepth: (id: string, value: string) => void
+  onChange: (id: string, patch: Partial<LayerSettings>) => void
+  onStyle: (id: string, style: LayerStyle) => void
+  onCutType: (id: string, type: CutType) => void
   onHoverPath: (id: string | null) => void
   onFocusPath: (id: string | null) => void
 }
@@ -41,21 +39,19 @@ const CUT_TYPE_META: Record<string, { label: string; color: string }> = {
   unknown: { label: 'Other', color: '#737373' },
 }
 
-type CutMode = 'drawn' | 'vcarve' | 'rounded'
-
-const MODE_LABEL: Record<CutMode, string> = { drawn: 'Straight', vcarve: 'V-carve', rounded: 'Rounded' }
+const MODE_LABEL: Record<LayerStyle, string> = { straight: 'Straight', vcarve: 'V-carve', rounded: 'Rounded' }
 
 /** How a layer is cut: as drawn, V-carved into rings, or with a core box bit rounding the pocket edge. */
-function CutModeControl({
+function CutStyleControl({
   id, mode, options, drawnLabel, roundedDisabled, onChange, onFocus, onBlur,
 }: {
   id: string
-  mode: CutMode
+  mode: LayerStyle
   /** What the plain cut is called: straight walls for a flat bit, a line for a V-bit groove */
   drawnLabel: string
-  options: CutMode[]
+  options: LayerStyle[]
   roundedDisabled: boolean
-  onChange: (mode: CutMode) => void
+  onChange: (mode: LayerStyle) => void
   onFocus: () => void
   onBlur: () => void
 }) {
@@ -75,7 +71,7 @@ function CutModeControl({
             title={
               disabled
                 ? 'Add a core box bit in the bit library to round pocket edges'
-                : m === 'drawn'
+                : m === 'straight'
                   ? drawnLabel === 'Line'
                     ? 'A V-bit groove along the line, to the depth you enter'
                     : 'Cut with straight walls to the depth you enter'
@@ -95,7 +91,7 @@ function CutModeControl({
               disabled ? 'cursor-not-allowed opacity-40 hover:text-neutral-400' : '',
             ].join(' ')}
           >
-            {m === 'drawn' ? drawnLabel : MODE_LABEL[m]}
+            {m === 'straight' ? drawnLabel : MODE_LABEL[m]}
           </button>
         )
       })}
@@ -109,7 +105,7 @@ function LayerMenu({
 }: {
   id: string
   cutType: string
-  onCutType: (type: string) => void
+  onCutType: (type: CutType) => void
   onFocus: () => void
   onBlur: () => void
 }) {
@@ -270,46 +266,38 @@ function LockIcon() {
 
 export function LayersPanel({
   paths,
-  selectedIds,
-  onSetSelection,
-  onCutType,
-  unit,
+  layers,
+  styles,
   cutStatuses,
+  warnings,
+  unit,
   vbits,
   defaultVBit,
-  vbitOverrides,
-  onVBitOverride,
   flatBits,
   coreBoxBits,
-  flatBitOverrides,
-  onFlatBitOverride,
-  manualDepths,
-  onManualDepth,
-  initialOffsets,
-  onInitialOffset,
-  floorDepths,
-  onFloorDepth,
+  onChange,
+  onStyle,
+  onCutType,
   onHoverPath,
   onFocusPath,
 }: LayersPanelProps) {
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
 
-  const layers = useMemo(() => paths.filter(p => SELECTABLE_CUT_TYPES.has(p.cutType)), [paths])
-  const carvable = layers.filter(p => p.isClosed && VCARVABLE_CUT_TYPES.has(p.cutType))
-  const selectedCount = carvable.filter(p => selectedIds.has(p.id)).length
-  const skippedCount = layers.filter(p => {
+  const layerList = useMemo(() => paths.filter(p => SELECTABLE_CUT_TYPES.has(p.cutType)), [paths])
+  const carvedCount = layerList.filter(p => styles.get(p.id) === 'vcarve').length
+  const skippedCount = layerList.filter(p => {
     const st = cutStatuses.get(p.id)?.state
-    return st === 'needs-depth' || st === 'no-bit'
+    return st === 'needs-depth' || st === 'no-bit' || warnings.has(p.id)
   }).length
 
   const q = query.trim().toLowerCase()
   const groups = useMemo(() => {
-    const visible = q ? layers.filter(p => p.id.toLowerCase().includes(q)) : layers
+    const visible = q ? layerList.filter(p => p.id.toLowerCase().includes(q)) : layerList
     return GROUP_ORDER
       .map(type => ({ type, items: visible.filter(p => p.cutType === type) }))
       .filter(g => g.items.length > 0)
-  }, [layers, q])
+  }, [layerList, q])
 
   const toggleCollapsed = (type: string) =>
     setCollapsed(prev => {
@@ -324,9 +312,9 @@ export function LayersPanel({
       <div className="flex items-baseline justify-between">
         <h2 className="text-sm font-semibold text-neutral-300 uppercase tracking-wider">Layers</h2>
         <span className="text-xs text-neutral-500">
-          {selectedCount > 0 && (
+          {carvedCount > 0 && (
             <>
-              <span className="text-blue-400 font-medium">{selectedCount}</span> v-carved
+              <span className="text-blue-400 font-medium">{carvedCount}</span> v-carved
             </>
           )}
         </span>
@@ -334,7 +322,7 @@ export function LayersPanel({
 
       {skippedCount > 0 && (
         <p className="text-xs text-amber-400">
-          {skippedCount} {skippedCount === 1 ? 'layer isn\'t' : 'layers aren\'t'} being cut — enter a depth
+          {skippedCount} {skippedCount === 1 ? 'layer isn\'t' : 'layers aren\'t'} being cut
         </p>
       )}
 
@@ -355,41 +343,37 @@ export function LayersPanel({
             const isOpen = !collapsed.has(type)
             return (
               <section key={type} className="flex flex-col gap-1">
-                <div className="flex items-center gap-2 px-1">
-                  <button
-                    onClick={() => toggleCollapsed(type)}
-                    className="flex items-center gap-2 flex-1 min-w-0 text-left"
-                    aria-expanded={isOpen}
-                  >
-                    <Chevron open={isOpen} />
-                    <span className="inline-block w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: meta.color }} />
-                    <span className="text-xs font-medium text-neutral-300">{meta.label}</span>
-                    <span className="text-xs text-neutral-600">{items.length}</span>
-                  </button>
-                </div>
+                <button
+                  onClick={() => toggleCollapsed(type)}
+                  className="flex items-center gap-2 px-1 min-w-0 text-left"
+                  aria-expanded={isOpen}
+                >
+                  <Chevron open={isOpen} />
+                  <span className="inline-block w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: meta.color }} />
+                  <span className="text-xs font-medium text-neutral-300">{meta.label}</span>
+                  <span className="text-xs text-neutral-600">{items.length}</span>
+                </button>
 
                 {isOpen && (
                   <ul className="flex flex-col gap-1">
                     {items.map(p => {
-                      const isSelected = selectedIds.has(p.id)
-                      const vcarved = p.isClosed && isSelected
-                      const roundedBit = p.cutType === 'pocket' && p.isClosed ? coreBoxBits.find(b => b.id === flatBitOverrides[p.id]) : undefined
-                      const rounded = !vcarved && !!roundedBit
-                      const mode: CutMode = vcarved ? 'vcarve' : rounded ? 'rounded' : 'drawn'
-                      const modeOptions: CutMode[] = p.cutType === 'pocket' ? ['drawn', 'vcarve', 'rounded'] : VCARVABLE_CUT_TYPES.has(p.cutType) ? ['drawn', 'vcarve'] : ['drawn']
+                      const s = layers[p.id]
+                      const style = styles.get(p.id) ?? 'straight'
+                      const vcarved = style === 'vcarve'
+                      const rounded = style === 'rounded'
+                      const styleOptions = allowedStyles(p.cutType, p.isClosed)
                       const drawnLabel = p.cutType === 'pocket' || p.cutType === 'exterior' || p.cutType === 'interior' ? 'Straight' : 'Line'
-                      const setMode = (next: CutMode) => {
-                        if (next === mode) return
-                        const sel = new Set(selectedIds)
-                        if (next === 'vcarve') sel.add(p.id)
-                        else sel.delete(p.id)
-                        onSetSelection(sel)
-                        if (next === 'rounded') onFlatBitOverride(p.id, flatBitOverrides[p.id] && coreBoxBits.some(b => b.id === flatBitOverrides[p.id]) ? flatBitOverrides[p.id] : coreBoxBits[0].id)
-                        else if (coreBoxBits.some(b => b.id === flatBitOverrides[p.id])) onFlatBitOverride(p.id, '')
-                      }
-                      const values = vcarved ? initialOffsets : manualDepths
-                      const onChange = vcarved ? onInitialOffset : onManualDepth
-                      const hasValue = (values[p.id] ?? '') !== ''
+                      const status = cutStatuses.get(p.id)
+                      const warning = warnings.get(p.id)
+
+                      // One depth field whose meaning follows the style
+                      const depthValue = (vcarved ? s?.offset : s?.depth) ?? ''
+                      const setDepth = (v: string) => onChange(p.id, vcarved ? { offset: v } : { depth: v })
+                      const depthLabel = vcarved ? 'Depth offset' : rounded ? 'Floor depth' : 'Cut depth'
+                      const depthAria = vcarved ? `Depth offset for ${p.id}` : `Cut depth for ${p.id}`
+                      const focus = { onFocus: () => onFocusPath(p.id), onBlur: () => onFocusPath(null) }
+                      const selectClass = 'ml-auto max-w-[9.5rem] flex-shrink-0 truncate rounded border border-neutral-700 bg-neutral-950 px-1.5 py-0.5 text-neutral-300 focus:outline-none focus:border-blue-500'
+
                       return (
                         <li
                           key={p.id}
@@ -397,26 +381,15 @@ export function LayersPanel({
                           onMouseLeave={() => onHoverPath(null)}
                           className={[
                             'rounded-md border-l-2 px-2 py-1.5 transition-colors',
-                            vcarved
-                              ? 'border-blue-500 bg-blue-500/10'
-                              : 'border-transparent bg-neutral-900/60 hover:bg-neutral-800/70',
+                            vcarved ? 'border-blue-500 bg-blue-500/10' : 'border-transparent bg-neutral-900/60 hover:bg-neutral-800/70',
                           ].join(' ')}
                         >
                           <div className="flex items-center gap-2 text-xs">
-                            <span
-                              className={`flex-1 truncate ${vcarved ? 'text-neutral-50' : 'text-neutral-300'}`}
-                              title={p.id}
-                            >
+                            <span className={`flex-1 truncate ${vcarved ? 'text-neutral-50' : 'text-neutral-300'}`} title={p.id}>
                               {p.id}
                             </span>
                             {p.isClosed && (
-                              <LayerMenu
-                                id={p.id}
-                                cutType={p.cutType}
-                                onCutType={t => onCutType(p.id, t)}
-                                onFocus={() => onFocusPath(p.id)}
-                                onBlur={() => onFocusPath(null)}
-                              />
+                              <LayerMenu id={p.id} cutType={p.cutType} onCutType={t => onCutType(p.id, t)} {...focus} />
                             )}
                             {!p.isClosed && (
                               <span className="flex items-center gap-1 text-neutral-500">
@@ -426,92 +399,63 @@ export function LayersPanel({
                             )}
                           </div>
 
-                          {p.isClosed && modeOptions.length > 1 && (
+                          {styleOptions.length > 1 && (
                             <div className="mt-1.5 pl-1">
-                              <CutModeControl
+                              <CutStyleControl
                                 id={p.id}
-                                mode={mode}
-                                options={modeOptions}
+                                mode={style}
+                                options={styleOptions}
                                 drawnLabel={drawnLabel}
                                 roundedDisabled={coreBoxBits.length === 0}
-                                onChange={setMode}
-                                onFocus={() => onFocusPath(p.id)}
-                                onBlur={() => onFocusPath(null)}
+                                onChange={next => onStyle(p.id, next)}
+                                {...focus}
                               />
                             </div>
                           )}
 
-                          <div className="mt-1.5 flex items-center gap-2 pl-1 text-[11px]">
-                            <span className={vcarved ? 'text-blue-300' : rounded ? 'text-amber-300' : 'text-neutral-500'}>
-                              {vcarved ? 'Depth offset' : rounded ? 'Floor depth' : 'Cut depth'}
-                            </span>
-                            <div
-                              className={[
-                                'ml-auto flex items-center rounded border bg-neutral-950 transition-colors focus-within:border-blue-500',
-                                hasValue ? 'border-neutral-500' : 'border-neutral-700',
-                              ].join(' ')}
-                            >
-                              <input
-                                type="number"
-                                min="0"
-                                step="any"
-                                value={values[p.id] ?? ''}
-                                onChange={e => onChange(p.id, e.target.value)}
-                                onFocus={() => onFocusPath(p.id)}
-                                onBlur={() => onFocusPath(null)}
-                                placeholder={vcarved ? '0' : '—'}
-                                aria-label={vcarved ? `Depth offset for ${p.id}` : `Cut depth for ${p.id}`}
-                                className="no-spin w-16 bg-transparent px-2 py-0.5 text-right font-mono text-neutral-100 placeholder:text-neutral-600 focus:outline-none"
-                              />
-                              <span className="pr-2 text-neutral-500">{unit}</span>
-                            </div>
-                          </div>
+                          <NumberRow
+                            label={depthLabel}
+                            labelClass={vcarved ? 'text-blue-300' : rounded ? 'text-amber-300' : 'text-neutral-500'}
+                            value={depthValue}
+                            onChange={setDepth}
+                            placeholder={vcarved ? '0' : '—'}
+                            aria={depthAria}
+                            unit={unit}
+                            {...focus}
+                          />
 
                           {vcarved && (
-                            <div className="mt-1 flex items-center gap-2 pl-1 text-[11px]">
-                              <span className={(floorDepths[p.id] ?? '') !== '' ? 'text-blue-300' : 'text-neutral-500'} title="Stop the V-carve at this depth and clear the middle flat. Leave blank to carve all the way in.">
-                                Floor depth
-                              </span>
-                              <div
-                                className={[
-                                  'ml-auto flex items-center rounded border bg-neutral-950 transition-colors focus-within:border-blue-500',
-                                  (floorDepths[p.id] ?? '') !== '' ? 'border-neutral-500' : 'border-neutral-700',
-                                ].join(' ')}
-                              >
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="any"
-                                  value={floorDepths[p.id] ?? ''}
-                                  onChange={e => onFloorDepth(p.id, e.target.value)}
-                                  onFocus={() => onFocusPath(p.id)}
-                                  onBlur={() => onFocusPath(null)}
-                                  placeholder="none"
-                                  aria-label={`Floor depth for ${p.id}`}
-                                  className="no-spin w-16 bg-transparent px-2 py-0.5 text-right font-mono text-neutral-100 placeholder:text-neutral-600 focus:outline-none"
-                                />
-                                <span className="pr-2 text-neutral-500">{unit}</span>
-                              </div>
-                            </div>
+                            <NumberRow
+                              label="Floor depth"
+                              labelClass={(s?.floorDepth ?? '') !== '' ? 'text-blue-300' : 'text-neutral-500'}
+                              title="Stop the V-carve at this depth and clear the middle flat. Leave blank to carve all the way in."
+                              value={s?.floorDepth ?? ''}
+                              onChange={v => onChange(p.id, { floorDepth: v })}
+                              placeholder="none"
+                              aria={`Floor depth for ${p.id}`}
+                              unit={unit}
+                              {...focus}
+                            />
                           )}
 
                           <div className="mt-1 flex flex-wrap items-start gap-x-2 gap-y-1 pl-1 text-[11px]">
                             <div className="flex-none whitespace-nowrap">
                               <StatusLine
-                                status={cutStatuses.get(p.id)}
+                                status={status}
                                 unit={unit}
-                                showBit={!usesVBit(p, isSelected) && !p.isClosed}
+                                showBit={!usesVBit(p, vcarved) && !p.isClosed}
                               />
+                              {warning && <div className="text-amber-400 whitespace-normal">{warning}</div>}
                             </div>
-                            {usesVBit(p, isSelected) && (
+
+                            {(vcarved || (!rounded && usesVBit(p, false))) && (
                               <select
-                                value={vbitOverrides[p.id] && vbits.some(b => b.id === vbitOverrides[p.id]) ? vbitOverrides[p.id] : ''}
-                                onChange={e => onVBitOverride(p.id, e.target.value)}
-                                onFocus={() => onFocusPath(p.id)}
-                                onBlur={() => onFocusPath(null)}
+                                value={s?.vbit && vbits.some(b => b.id === s.vbit) ? s.vbit : ''}
+                                onChange={e => onChange(p.id, { vbit: e.target.value })}
                                 aria-label={`V-bit for ${p.id}`}
                                 title="V-bit for this layer"
-                                className="ml-auto max-w-[9.5rem] flex-shrink-0 truncate rounded border border-neutral-700 bg-neutral-950 px-1.5 py-0.5 text-neutral-300 focus:outline-none focus:border-blue-500"
+                                className={selectClass}
+                                {...focus}
                               >
                                 <option value="">Default · {fmtVBitOption(defaultVBit, unit)}</option>
                                 {vbits.map(b => (
@@ -519,21 +463,18 @@ export function LayersPanel({
                                 ))}
                               </select>
                             )}
-                            {mode === 'drawn' && !usesVBit(p, isSelected) && p.isClosed && (
+
+                            {style === 'straight' && p.isClosed && !usesVBit(p, false) && (
                               <select
-                                value={flatBitOverrides[p.id] && flatBits.some(b => b.id === flatBitOverrides[p.id]) ? flatBitOverrides[p.id] : ''}
-                                onChange={e => onFlatBitOverride(p.id, e.target.value)}
-                                onFocus={() => onFocusPath(p.id)}
-                                onBlur={() => onFocusPath(null)}
+                                value={s?.flatBit && flatBits.some(b => b.id === s.flatBit) ? s.flatBit : ''}
+                                onChange={e => onChange(p.id, { flatBit: e.target.value })}
                                 aria-label={`Flat bit for ${p.id}`}
                                 title="Flat bit for this layer. Auto picks the smallest bit that reaches the depth."
-                                className="ml-auto max-w-[9.5rem] flex-shrink-0 truncate rounded border border-neutral-700 bg-neutral-950 px-1.5 py-0.5 text-neutral-300 focus:outline-none focus:border-blue-500"
+                                className={selectClass}
+                                {...focus}
                               >
                                 <option value="">
-                                  {(() => {
-                                    const st = cutStatuses.get(p.id)
-                                    return st?.state === 'ok' && !flatBitOverrides[p.id] ? `Auto · ${fmtBit(st.bit, unit)}` : 'Auto'
-                                  })()}
+                                  {status?.state === 'ok' && !s?.flatBit ? `Auto · ${fmtBit(status.bit, unit)}` : 'Auto'}
                                 </option>
                                 {flatBits.map(b => (
                                   <option key={b.id} value={b.id}>
@@ -542,15 +483,15 @@ export function LayersPanel({
                                 ))}
                               </select>
                             )}
+
                             {rounded && (
                               <select
-                                value={roundedBit?.id ?? ''}
-                                onChange={e => onFlatBitOverride(p.id, e.target.value)}
-                                onFocus={() => onFocusPath(p.id)}
-                                onBlur={() => onFocusPath(null)}
+                                value={s?.coreBit && coreBoxBits.some(b => b.id === s.coreBit) ? s.coreBit : coreBoxBits[0]?.id ?? ''}
+                                onChange={e => onChange(p.id, { coreBit: e.target.value })}
                                 aria-label={`Core box bit for ${p.id}`}
                                 title="Core box bit that rounds this pocket's edge"
-                                className="ml-auto max-w-[9.5rem] flex-shrink-0 truncate rounded border border-neutral-700 bg-neutral-950 px-1.5 py-0.5 text-neutral-300 focus:outline-none focus:border-blue-500"
+                                className={selectClass}
+                                {...focus}
                               >
                                 {coreBoxBits.map(b => (
                                   <option key={b.id} value={b.id}>
@@ -573,3 +514,47 @@ export function LayersPanel({
     </div>
   )
 }
+
+/** A labelled number field, right-aligned, with the unit beside it. */
+function NumberRow({
+  label, labelClass, title, value, onChange, placeholder, aria, unit, onFocus, onBlur,
+}: {
+  label: string
+  labelClass: string
+  title?: string
+  value: string
+  onChange: (value: string) => void
+  placeholder: string
+  aria: string
+  unit: Unit
+  onFocus: () => void
+  onBlur: () => void
+}) {
+  return (
+    <div className="mt-1.5 flex items-center gap-2 pl-1 text-[11px]">
+      <span className={labelClass} title={title}>{label}</span>
+      <div
+        className={[
+          'ml-auto flex items-center rounded border bg-neutral-950 transition-colors focus-within:border-blue-500',
+          value !== '' ? 'border-neutral-500' : 'border-neutral-700',
+        ].join(' ')}
+      >
+        <input
+          type="number"
+          min="0"
+          step="any"
+          value={value}
+          onChange={e => onChange(e.target.value)}
+          onFocus={onFocus}
+          onBlur={onBlur}
+          placeholder={placeholder}
+          aria-label={aria}
+          className="no-spin w-16 bg-transparent px-2 py-0.5 text-right font-mono text-neutral-100 placeholder:text-neutral-600 focus:outline-none"
+        />
+        <span className="pr-2 text-neutral-500">{unit}</span>
+      </div>
+    </div>
+  )
+}
+
+/** @param showBit Whether to name the bit (omitted when a bit picker is shown beside it) */
